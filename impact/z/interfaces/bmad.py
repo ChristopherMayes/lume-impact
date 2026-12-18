@@ -26,17 +26,13 @@ from beamphysics.interfaces.impact import (
 )
 from beamphysics.particles import c_light
 from beamphysics.species import charge_state, mass_of
-from beamphysics.wakefields import Pseudomode, PseudomodeWakefield, TabularWakefield
+from beamphysics.wakefields import BinnedWakefield, Pseudomode, PseudomodeWakefield
 from pytao import Tao, TaoCommandError
 from pytao.model import ElementHead
 from typing_extensions import NotRequired
 
 from ...interfaces.bmad import ele_info, tao_unique_names
-from ...wakefields import (
-    check_wakefield_dz_names,
-    rebin_tabular_wakefield,
-    wakefield_dz_for,
-)
+from ...wakefields import check_wakefield_dz_names, wakefield_dz_for
 from .. import Drift, ImpactZInput
 from ..constants import (
     BoundaryType,
@@ -1042,7 +1038,7 @@ def should_switch_integrator(ele: AnyInputElement) -> bool:
 class WakefieldInfo(NamedTuple):
     """A Bmad short-range longitudinal wake, ready for conversion."""
 
-    wakefield: PseudomodeWakefield | TabularWakefield
+    wakefield: PseudomodeWakefield | BinnedWakefield
     scale_with_length: bool
 
 
@@ -1063,9 +1059,9 @@ def wakefield_from_tao(
     the phase in units of 2 pi. The sign convention also agrees: a positive
     longitudinal wake is energy-losing.
 
-    A `z_long` table is read with linear interpolation. Its first row holds
-    twice the self-kick, so the table jumps at z = 0, where a cubic spline would
-    ring; a bin-averaged table also holds averages rather than point values.
+    A `z_long` table is read as a `BinnedWakefield`: Bmad applies it as bin
+    averages at its own spacing, with the first row holding twice the
+    self-kick, which is also how the IMPACT codes read their tables.
 
     Parameters
     ----------
@@ -1128,11 +1124,10 @@ def wakefield_from_tao(
 
         rows = tao.ele_wake(ele_id, "sr_z_long_table", which=which)
         return WakefieldInfo(
-            wakefield=TabularWakefield.from_bmad(
+            wakefield=BinnedWakefield.from_bmad(
                 cast(np.ndarray, rows),
                 amp_scale=wake.sr_amp_scale,
                 z_scale=wake.sr_z_scale,
-                kind="linear",
             ),
             scale_with_length=bool(wake.sr_scale_with_length),
         )
@@ -1223,7 +1218,7 @@ def element_from_tao(
     wakefield_dz : float or None, optional
         Spacing to rebin a tabulated (`z_long`) wake to, in meters: the
         longitudinal mesh width IMPACT-Z uses at this element. If None, the
-        Bmad table keeps its own spacing. See `rebin_tabular_wakefield`.
+        Bmad table keeps its own spacing. See `BinnedWakefield.rebin`.
 
     Returns
     -------
@@ -1334,14 +1329,14 @@ def element_from_tao(
             scale = 1.0 / length
 
         wakefield = wake_info.wakefield
-        if isinstance(wakefield, TabularWakefield):
-            wakefield = rebin_tabular_wakefield(
-                wakefield,
-                dz=wakefield_dz,
+        if isinstance(wakefield, BinnedWakefield):
+            # Shortens the range rather than coarsening the spacing at the row limit.
+            wakefield = wakefield.rebin(
+                wakefield.dz if wakefield_dz is None else wakefield_dz,
                 zmax=wakefield_zmax,
                 max_rows=IMPACT_Z_MAX_WAKEFIELD_ROWS,
             )
-            table = create_impact_z_wakefield_rfdata(wakefield, n=len(wakefield.z_data))
+            table = create_impact_z_wakefield_rfdata(wakefield)
         else:
             zmax = wakefield.default_zmax
             if wakefield_zmax is not None:

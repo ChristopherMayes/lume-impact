@@ -13,7 +13,7 @@ dependencies:
   - jupyter_bokeh
   - lume-base>=0.4.4
   - matplotlib
-  - openpmd-beamphysics>=0.16.4
+  - openpmd-beamphysics>=0.18.0
   - polars
   - prettytable
   - psutil
