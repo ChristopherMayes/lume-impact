@@ -932,7 +932,8 @@ class ImpactZ(CommandWrapper):
             Spacing to rebin tabulated (`z_long`) wakes to, in meters, given
             once or per element name: the longitudinal mesh width IMPACT-Z
             bins the bunch at in that element, the bunch length there divided
-            by `nz - 3`. See `ImpactZInput.from_tao`.
+            by `nz - 3`. Elements without a value get it from the Tao bunch.
+            See `ImpactZInput.from_tao`.
 
         Returns
         -------
