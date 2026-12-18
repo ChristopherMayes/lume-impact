@@ -501,7 +501,7 @@ def tao_create_impact_wakefield_eles(tao, zmax=None, n=None, which="model", dz=N
         Spacing to rebin tabulated (`z_long`) wakes to [m], given once or per
         element name: the IMPACT-T mesh width at that element. A bin-averaged
         table is only correct at that width. If omitted, each table keeps its
-        Bmad spacing. See `impact.wakefields.rebin_tabular_wakefield`.
+        Bmad spacing. See `beamphysics.wakefields.BinnedWakefield.rebin`.
 
     Returns
     -------
@@ -526,14 +526,10 @@ def tao_create_impact_wakefield_eles(tao, zmax=None, n=None, which="model", dz=N
     a rebinned table matches it only where the bunch length is as assumed.
     """
     from beamphysics.interfaces.impact import IMPACT_T_MAX_WAKEFIELD_ROWS
-    from beamphysics.wakefields import TabularWakefield
+    from beamphysics.wakefields import BinnedWakefield
     from pytao.model import ElementHead
 
-    from ..wakefields import (
-        check_wakefield_dz_names,
-        rebin_tabular_wakefield,
-        wakefield_dz_for,
-    )
+    from ..wakefields import check_wakefield_dz_names, wakefield_dz_for
 
     # impact.z imports impact.impact, which imports this module.
     from ..z.interfaces.bmad import wakefield_from_tao
@@ -555,16 +551,15 @@ def tao_create_impact_wakefield_eles(tao, zmax=None, n=None, which="model", dz=N
 
         edat = ele_info(tao, ix_ele, which=which)
         name = unique_name[ix_ele]
-        if isinstance(info.wakefield, TabularWakefield):
-            wakefield = rebin_tabular_wakefield(
-                info.wakefield,
-                dz=wakefield_dz_for(dz, name),
+        if isinstance(info.wakefield, BinnedWakefield):
+            # Shortens the range rather than coarsening the spacing at the row limit.
+            element_dz = wakefield_dz_for(dz, name)
+            wakefield = info.wakefield.rebin(
+                info.wakefield.dz if element_dz is None else element_dz,
                 zmax=zmax,
                 max_rows=IMPACT_T_MAX_WAKEFIELD_ROWS if n is None else n,
             )
-            data, length = create_impact_t_wakefield_data(
-                wakefield, n=len(wakefield.z_data)
-            )
+            data, length = create_impact_t_wakefield_data(wakefield)
         else:
             wake_zmax = info.wakefield.default_zmax
             if zmax is not None:

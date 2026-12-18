@@ -4,14 +4,17 @@ from contextlib import contextmanager
 import numpy as np
 import pytest
 from beamphysics.interfaces.impact import create_impact_t_wakefield_data
-from beamphysics.wakefields import ResistiveWallPseudomode, TabularWakefield
+from beamphysics.wakefields import (
+    BinnedWakefield,
+    ResistiveWallPseudomode,
+    TabularWakefield,
+)
 from pytao import SubprocessTao as Tao
 from pytao.model import BeamInit
 
 from impact import Impact
 from impact.lattice import ele_line
 from impact.parsers import parse_ele
-from impact.wakefields import rebin_tabular_wakefield
 
 WAKE = ResistiveWallPseudomode.from_material("copper-slac-pub-10707", radius=0.0045)
 
@@ -263,7 +266,7 @@ def test_zlong_table_is_rebinned(tmp_path):
             Impact.from_tao(tao, wakefield_dz={"P9": 2e-6})
 
     data, length = tables["P1"]
-    expected = rebin_tabular_wakefield(ZLONG, dz=2e-6)
+    expected = BinnedWakefield(2e-4 / 400, ZLONG.W_data[::-1]).rebin(2e-6)
     assert length == pytest.approx(expected.default_zmax, rel=1e-9)
     np.testing.assert_allclose(data[:, 0], expected.W_data[::-1], rtol=1e-6)
     # P3 keeps the Bmad spacing.
@@ -274,7 +277,7 @@ def test_zlong_row_limit_shortens_the_range(tmp_path):
     fine = TabularWakefield.from_wakefield(WAKE, zmax=2e-4, n=1601)
     with tao_for(tmp_path, zlong_lattice(fine)) as tao:
         data, length = wake_tables(Impact.from_tao(tao))["P1"]
-        with pytest.warns(UserWarning, match="shorter than wakefield_zmax"):
+        with pytest.warns(UserWarning, match="shorter than zmax"):
             Impact.from_tao(tao, wakefield_zmax=2e-4)
 
     assert len(data) == 1000
@@ -287,7 +290,7 @@ def test_rebinned_singular_wake_matches_bmad(tmp_path):
     A, delta, n = 1e13, 1.5e-6, 1000
     K = np.diff(2 * A * np.sqrt((np.arange(n) + 0.5) * delta), prepend=0.0) / delta
     K[0] *= 2
-    table = TabularWakefield(-delta * np.arange(n)[::-1], K[::-1], kind="linear")
+    table = BinnedWakefield(delta, K)
     nz = 128
 
     with tao_for(tmp_path, zlong_lattice(table), sig_z=0.2e-3) as tao:
