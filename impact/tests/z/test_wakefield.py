@@ -5,6 +5,7 @@ import warnings
 
 import numpy as np
 import pytest
+from beamphysics.particles import c_light
 from beamphysics.wakefields import (
     BinnedWakefield,
     ResistiveWallPseudomode,
@@ -209,19 +210,48 @@ use, lat
             ImpactZInput.from_tao(tao)
 
 
-def test_energy_loss_matches_bmad(tmp_path: pathlib.Path) -> None:
-    with make_tao(tmp_path, LATTICE) as tao:
-        set_beam(tao)
+# Bin averages of the singular wake w(s) = A / sqrt(s) at 1.5 um spacing.
+_A, _DELTA, _N = 1e13, 1.5e-6, 1000
+_K = np.diff(2 * _A * np.sqrt((np.arange(_N) + 0.5) * _DELTA), prepend=0.0) / _DELTA
+_K[0] *= 2
+SINGULAR_LATTICE = f"""{HEADER}
+p1: pipe, L = 1, sr_wake = {BinnedWakefield(_DELTA, _K).to_bmad()}
+lat: line = (p1)
+use, lat
+"""
+
+
+@pytest.mark.parametrize(
+    "lattice, sig_z, rebin",
+    [
+        pytest.param(LATTICE, 10e-6, False, id="pseudomode"),
+        pytest.param(ZLONG_LATTICE, 10e-6, False, id="z_long"),
+        pytest.param(SINGULAR_LATTICE, 0.2e-3, True, id="singular-rebinned"),
+    ],
+)
+def test_particle_energy_changes_match_bmad(
+    tmp_path: pathlib.Path, lattice: str, sig_z: float, rebin: bool
+) -> None:
+    nz = 64
+    with make_tao(tmp_path, lattice) as tao:
+        set_beam(tao, n_particle=10_000, sig_z=sig_z)
         tao.track_beam()
         P0 = tao.particles("BEGINNING")
         P1 = tao.particles("END")
-        I = ImpactZ.from_tao(tao)
+        # IMPACT-Z pads the bunch by a mesh cell at each end.
+        dz = np.ptp(P0.t) * c_light * P0["mean_beta"] / (nz - 3) if rebin else None
+        I = ImpactZ.from_tao(tao, nz=nz, wakefield_dz=dz)
 
     I.run()
     P2 = I.output.particles["final_particles"]
-    bmad_loss = P0["mean_energy"] - P1["mean_energy"]
-    impact_loss = P0["mean_energy"] - P2["mean_energy"]
-    assert impact_loss == pytest.approx(bmad_loss, rel=0.03)
+
+    # IMPACT-Z keeps the particle ids, so the particles can be matched.
+    P0, P1, P2 = (P[np.argsort(P.id)] for P in (P0, P1, P2))
+    np.testing.assert_array_equal(P2.id, P1.id)
+    dE_bmad = P1.energy - P0.energy
+    dE_impact = P2.energy - P0.energy
+    assert dE_impact.mean() == pytest.approx(dE_bmad.mean(), rel=0.01)
+    assert np.std(dE_impact - dE_bmad) < 0.03 * np.std(dE_bmad)
 
 
 def test_short_table_warns_at_run_time(tmp_path: pathlib.Path) -> None:
@@ -294,18 +324,3 @@ def test_wakefield_dz_per_element(tmp_path: pathlib.Path) -> None:
 
     with pytest.raises(ValueError, match="P9"):
         zlong_input(tmp_path, wakefield_dz={"P9": 2e-6})
-
-
-def test_zlong_energy_loss_matches_bmad(tmp_path: pathlib.Path) -> None:
-    with make_tao(tmp_path, ZLONG_LATTICE) as tao:
-        set_beam(tao)
-        tao.track_beam()
-        P0 = tao.particles("BEGINNING")
-        P1 = tao.particles("END")
-        I = ImpactZ.from_tao(tao)
-
-    I.run()
-    P2 = I.output.particles["final_particles"]
-    bmad_loss = P0["mean_energy"] - P1["mean_energy"]
-    impact_loss = P0["mean_energy"] - P2["mean_energy"]
-    assert impact_loss == pytest.approx(bmad_loss, rel=0.03)

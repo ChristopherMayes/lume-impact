@@ -931,7 +931,8 @@ class ImpactZ(CommandWrapper):
         wakefield_dz : float, dict of str to float, or None, optional
             Spacing to rebin tabulated (`z_long`) wakes to, in meters, given
             once or per element name: the longitudinal mesh width IMPACT-Z
-            bins the bunch at in that element. See `ImpactZInput.from_tao`.
+            bins the bunch at in that element, the bunch length there divided
+            by `nz - 3`. See `ImpactZInput.from_tao`.
 
         Returns
         -------

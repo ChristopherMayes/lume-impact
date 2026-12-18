@@ -1217,7 +1217,8 @@ def element_from_tao(
         model, so this only extends it.
     wakefield_dz : float or None, optional
         Spacing to rebin a tabulated (`z_long`) wake to, in meters: the
-        longitudinal mesh width IMPACT-Z uses at this element. If None, the
+        longitudinal mesh width IMPACT-Z uses at this element, the bunch length
+        there divided by `nz - 3`. If None, the
         Bmad table keeps its own spacing. See `BinnedWakefield.rebin`.
 
     Returns
