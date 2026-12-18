@@ -642,7 +642,10 @@ def single_element_from_tao_info(
         offset_x = 0.0
         offset_y = 0.0
 
-    if key in DRIFT_ELEMENT_KEYS:
+    # A transverse deflecting cavity that is switched off acts as a drift.
+    if key in DRIFT_ELEMENT_KEYS or (
+        key == "crab_cavity" and float(info.get("VOLTAGE", 0.0)) == 0.0
+    ):
         return ConvertedElement(
             ele=Drift(
                 length=length,
@@ -1691,15 +1694,21 @@ class ConversionState:
             # External file data
             file_data=file_data,
         )
+        # A bunch read from a particle file sets its charge in the file, and
+        # leaves beam_init bunch_charge at zero.
+        bunch_charge = float(self.beam_init["bunch_charge"])
+        if bunch_charge == 0.0 and self.initial_particles is not None:
+            bunch_charge = float(self.initial_particles.charge)
+
         if self.global_csr_flag:
-            input.space_charge_on(bunch_charge=float(self.beam_init["bunch_charge"]))
+            input.space_charge_on(bunch_charge=bunch_charge)
 
         elif any(isinstance(ele, RfcavityStructureWakefield) for ele in lattice):
             # IMPACT-Z skips its entire collective-effects section when the
             # current is zero, and the wakefield is computed there. The Poisson
             # solve stays off through the ToggleSpaceCharge element inserted by
             # `convert_lattice`.
-            input.bunch_charge = float(self.beam_init["bunch_charge"])
+            input.bunch_charge = bunch_charge
 
         return input
 
