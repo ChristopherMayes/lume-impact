@@ -373,3 +373,24 @@ def test_wakefield_dz_per_element(tmp_path: pathlib.Path) -> None:
 
     with pytest.raises(ValueError, match="P9"):
         zlong_input(tmp_path, wakefield_dz={"P9": 2e-6})
+
+
+def test_bunch_charge_from_particle_file(tmp_path: pathlib.Path) -> None:
+    # A bunch read from a particle file leaves beam_init bunch_charge at zero.
+    with make_tao(tmp_path, LATTICE) as tao:
+        set_beam(tao)
+        tao.track_beam()
+        P = tao.particles("BEGINNING")
+    P.write(tmp_path / "bunch.h5")
+
+    with make_tao(tmp_path, LATTICE) as tao:
+        tao.cmds(
+            [
+                f"set beam_init position_file = {tmp_path / 'bunch.h5'}",
+                f"set beam_init n_particle = {len(P)}",
+            ]
+        )
+        assert tao.beam_init(0)["bunch_charge"] == 0.0
+        input = ImpactZInput.from_tao(tao)
+
+    assert input.bunch_charge == pytest.approx(P.charge)

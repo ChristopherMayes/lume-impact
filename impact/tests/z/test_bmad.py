@@ -591,3 +591,34 @@ def test_kicker_with_aperture(tmp_path: pathlib.Path, aperture_at: str) -> None:
         assert aperture_idx < min(kicks)
     else:
         assert aperture_idx > max(kicks)
+
+
+@pytest.mark.parametrize("voltage", [0.0, 1e6])
+def test_crab_cavity_converts_only_when_off(
+    tmp_path: pathlib.Path, voltage: float
+) -> None:
+    with tao_with_lattice(
+        tmp_path=tmp_path,
+        contents=f"""\
+            no_digested
+            beginning[beta_a] = 10.
+            beginning[beta_b] = 10.
+            beginning[e_tot] = 10e6
+
+            parameter[geometry] = open
+            parameter[particle] = electron
+
+            tcav: crab_cavity, l = 1.2, rf_frequency = 2.856e9, voltage = {voltage}
+
+            lat: line = (tcav)
+            use, lat
+        """,
+    ) as tao:
+        if voltage:
+            with pytest.raises(IZ.interfaces.bmad.UnsupportedElementError):
+                ImpactZInput.from_tao(tao)
+            return
+        input = ImpactZInput.from_tao(tao)
+
+    (drift,) = [ele for ele in input.lattice if isinstance(ele, IZ.Drift)]
+    assert drift.length == pytest.approx(1.2)
