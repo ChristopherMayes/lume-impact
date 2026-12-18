@@ -5,11 +5,14 @@ import warnings
 
 import numpy as np
 import pytest
-from beamphysics.wakefields import ResistiveWallPseudomode, TabularWakefield
+from beamphysics.wakefields import (
+    BinnedWakefield,
+    ResistiveWallPseudomode,
+    TabularWakefield,
+)
 from pytao import SubprocessTao as Tao
 from pytao.model import BeamInit
 
-from ...wakefields import rebin_tabular_wakefield
 from ...z import ImpactZ, ImpactZInput
 from ...z.input import Drift, RfcavityStructureWakefield, ToggleSpaceCharge
 
@@ -279,7 +282,7 @@ def test_zlong_table_keeps_its_rows(tmp_path: pathlib.Path) -> None:
 
 def test_zlong_table_is_rebinned(tmp_path: pathlib.Path) -> None:
     table = zlong_input(tmp_path, wakefield_dz=2e-6).file_data["500"]
-    expected = rebin_tabular_wakefield(ZLONG, dz=2e-6)
+    expected = BinnedWakefield(2e-4 / 400, ZLONG.W_data[::-1]).rebin(2e-6)
     np.testing.assert_allclose(np.diff(table[:, 0]), 2e-6, rtol=1e-9)
     np.testing.assert_allclose(table[:, 1], expected.W_data[::-1], rtol=1e-6)
 

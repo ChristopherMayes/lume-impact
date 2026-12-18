@@ -2728,7 +2728,7 @@ class ImpactZInput(BaseModel):
             from the bunch length there and `nz`. A bin-averaged table is only
             correct at that width. If None, each table keeps its Bmad spacing,
             which is exact when the table was built at the IMPACT-Z mesh
-            width. See `impact.wakefields.rebin_tabular_wakefield`.
+            width. See `beamphysics.wakefields.BinnedWakefield.rebin`.
 
         Returns
         -------
