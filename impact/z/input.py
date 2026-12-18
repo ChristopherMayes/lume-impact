@@ -2724,8 +2724,9 @@ class ImpactZInput(BaseModel):
         wakefield_dz : float, dict of str to float, or None, optional
             Spacing to rebin tabulated (`z_long`) wakes to, in meters, given
             once or per element name. It should equal the longitudinal mesh
-            width IMPACT-Z bins the bunch at in that element, which follows
-            from the bunch length there and `nz`. A bin-averaged table is only
+            width IMPACT-Z bins the bunch at in that element: the bunch length
+            there divided by `nz - 3`, as IMPACT-Z pads the bunch by a cell at
+            each end. A bin-averaged table is only
             correct at that width. If None, each table keeps its Bmad spacing,
             which is exact when the table was built at the IMPACT-Z mesh
             width. See `beamphysics.wakefields.BinnedWakefield.rebin`.

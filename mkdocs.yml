@@ -61,6 +61,7 @@ nav:
       - Wakefields:
           - examples/z/elements/wakefield.ipynb
           - examples/z/elements/wakefield-bmad.ipynb
+          - examples/z/elements/wakefield-bmad-tracking.ipynb
       - Bmad Comparison:
           - examples/z/elements/decapole-bmad.ipynb
           - examples/z/elements/dipole-bmad.ipynb
