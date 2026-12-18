@@ -1,10 +1,12 @@
 from __future__ import annotations
 
+import functools
 import logging
 import math
 import pathlib
 import tempfile
-from collections.abc import Iterable, Mapping, Sequence
+import warnings
+from collections.abc import Callable, Iterable, Mapping, Sequence
 from dataclasses import dataclass, field
 from enum import IntEnum
 from typing import (
@@ -32,7 +34,12 @@ from pytao.model import ElementHead
 from typing_extensions import NotRequired
 
 from ...interfaces.bmad import ele_info, tao_unique_names
-from ...wakefields import check_wakefield_dz_names, wakefield_dz_for
+from ...wakefields import (
+    TaoBunchLength,
+    check_wakefield_dz_names,
+    generate_tao_bunch,
+    wakefield_dz_for,
+)
 from .. import Drift, ImpactZInput
 from ..constants import (
     BoundaryType,
@@ -1175,7 +1182,7 @@ def element_from_tao(
     rfdata_file_id: int = 500,
     file_data: dict[str, np.ndarray] | None = None,
     wakefield_zmax: float | None = None,
-    wakefield_dz: float | None = None,
+    wakefield_dz: float | Callable[[], float | None] | None = None,
 ) -> tuple[list[AnyInputElement], dict[str, np.ndarray]]:
     """
     Create beam elements from Tao data.
@@ -1215,11 +1222,12 @@ def element_from_tao(
         Smallest trailing distance to tabulate a short-range wakefield over, in
         meters. The table always covers at least the natural range of the wake
         model, so this only extends it.
-    wakefield_dz : float or None, optional
+    wakefield_dz : float, callable, or None, optional
         Spacing to rebin a tabulated (`z_long`) wake to, in meters: the
         longitudinal mesh width IMPACT-Z uses at this element, the bunch length
-        there divided by `nz - 3`. If None, the
-        Bmad table keeps its own spacing. See `BinnedWakefield.rebin`.
+        there divided by `nz - 3`. A callable is called only for a tabulated
+        wake, and may return None. If None, the Bmad table keeps its own
+        spacing, with a warning. See `BinnedWakefield.rebin`.
 
     Returns
     -------
@@ -1332,8 +1340,19 @@ def element_from_tao(
         wakefield = wake_info.wakefield
         if isinstance(wakefield, BinnedWakefield):
             # Shortens the range rather than coarsening the spacing at the row limit.
+            dz = wakefield_dz() if callable(wakefield_dz) else wakefield_dz
+            if dz is None:
+                warnings.warn(
+                    f"Element {name!r} has a tabulated wake, but there is no Tao "
+                    "bunch to find the IMPACT-Z mesh width from, so the table "
+                    "keeps its Bmad spacing. Set beam_init in Tao, or pass "
+                    "wakefield_dz.",
+                    stacklevel=2,
+                )
+            else:
+                logger.info(f"Element {name} wake table rebinned to dz = {dz:.6e} m")
             wakefield = wakefield.rebin(
-                wakefield.dz if wakefield_dz is None else wakefield_dz,
+                wakefield.dz if dz is None else dz,
                 zmax=wakefield_zmax,
                 max_rows=IMPACT_Z_MAX_WAKEFIELD_ROWS,
             )
@@ -1493,8 +1512,18 @@ class ConversionState:
         include_collimation: bool = True,
         wakefield_zmax: float | None = None,
         wakefield_dz: float | Mapping[str, float] | None = None,
+        nz: int | None = None,
     ) -> tuple[list[AnyInputElement], dict[str, np.ndarray]]:
         check_wakefield_dz_names(wakefield_dz, set(self.idx_to_name.values()))
+        if nz is None:
+            nz = self.space_charge_mesh_size[2]
+        bunch_length = TaoBunchLength(tao, self.ix_beginning, which=self.which)
+
+        def mesh_width(ele_id: int) -> float | None:
+            # IMPACT-Z pads the bunch by a mesh cell at each end.
+            length = bunch_length(ele_id)
+            return None if length is None else length / (nz - 3)
+
         lattice: list[AnyInputElement] = [
             WriteFull(name="initial_particles", file_id=initial_particles_file_id),
         ]
@@ -1521,7 +1550,8 @@ class ConversionState:
                     rfdata_file_id=rfdata_file_id,
                     file_data=file_data,
                     wakefield_zmax=wakefield_zmax,
-                    wakefield_dz=wakefield_dz_for(wakefield_dz, name),
+                    wakefield_dz=wakefield_dz_for(wakefield_dz, name)
+                    or functools.partial(mesh_width, ele_id),
                 )
             except UnusableElementError as ex:
                 logger.debug("Skipping element: %s (%s)", ele_id, ex)
@@ -1696,6 +1726,8 @@ class ConversionState:
         ix_beginning = list(idx_to_name)[0]
         ix_end = list(idx_to_name)[-1]
         try:
+            # Without tracking, generate the bunch at the start from beam_init.
+            generate_tao_bunch(tao, ix_beginning, which=which)
             initial_particles = export_particles(tao, ix_beginning)
         except TaoCommandError as ex:
             logger.warning(

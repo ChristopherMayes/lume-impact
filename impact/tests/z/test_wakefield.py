@@ -14,6 +14,7 @@ from beamphysics.wakefields import (
 from pytao import SubprocessTao as Tao
 from pytao.model import BeamInit
 
+from ...wakefields import TaoBunchLength
 from ...z import ImpactZ, ImpactZInput
 from ...z.input import Drift, RfcavityStructureWakefield, ToggleSpaceCharge
 
@@ -222,25 +223,23 @@ use, lat
 
 
 @pytest.mark.parametrize(
-    "lattice, sig_z, rebin",
+    "lattice, sig_z",
     [
-        pytest.param(LATTICE, 10e-6, False, id="pseudomode"),
-        pytest.param(ZLONG_LATTICE, 10e-6, False, id="z_long"),
-        pytest.param(SINGULAR_LATTICE, 0.2e-3, True, id="singular-rebinned"),
+        pytest.param(LATTICE, 10e-6, id="pseudomode"),
+        pytest.param(ZLONG_LATTICE, 10e-6, id="z_long"),
+        pytest.param(SINGULAR_LATTICE, 0.2e-3, id="singular"),
     ],
 )
 def test_particle_energy_changes_match_bmad(
-    tmp_path: pathlib.Path, lattice: str, sig_z: float, rebin: bool
+    tmp_path: pathlib.Path, lattice: str, sig_z: float
 ) -> None:
-    nz = 64
     with make_tao(tmp_path, lattice) as tao:
         set_beam(tao, n_particle=10_000, sig_z=sig_z)
         tao.track_beam()
         P0 = tao.particles("BEGINNING")
         P1 = tao.particles("END")
-        # IMPACT-Z pads the bunch by a mesh cell at each end.
-        dz = np.ptp(P0.t) * c_light * P0["mean_beta"] / (nz - 3) if rebin else None
-        I = ImpactZ.from_tao(tao, nz=nz, wakefield_dz=dz)
+        # The singular table is rebinned to the mesh width of the tracked bunch.
+        I = ImpactZ.from_tao(tao, nz=64)
 
     I.run()
     P2 = I.output.particles["final_particles"]
@@ -252,6 +251,43 @@ def test_particle_energy_changes_match_bmad(
     dE_impact = P2.energy - P0.energy
     assert dE_impact.mean() == pytest.approx(dE_bmad.mean(), rel=0.01)
     assert np.std(dE_impact - dE_bmad) < 0.03 * np.std(dE_bmad)
+
+
+COMPRESSOR_LATTICE = f"""{HEADER}
+cav: lcavity, L = 1, rf_frequency = 1.3e9, voltage = 30e6, phi0 = -0.15
+d0: drift, L = 0.5
+b1: sbend, L = 0.3, angle = 0.12, e2 = 0.12
+b2: sbend, L = 0.3, angle = -0.12, e1 = -0.12
+b3: sbend, L = 0.3, angle = -0.12, e2 = -0.12
+b4: sbend, L = 0.3, angle = 0.12, e1 = 0.12
+dc: drift, L = 1.5
+lat: line = (cav, d0, b1, dc, b2, d0, b3, dc, b4)
+use, lat
+"""
+
+
+def test_bunch_length_follows_linear_compression(tmp_path: pathlib.Path) -> None:
+    with make_tao(tmp_path, COMPRESSOR_LATTICE) as tao:
+        set_beam(tao, n_particle=2000, sig_z=0.2e-3)
+        ix_end = int(tao.lat_list("B4", "ele.ix_ele")[0])
+        linear = TaoBunchLength(tao, 0)(ix_end)
+        initial = TaoBunchLength(tao, 0)(0)
+
+        # Track the same bunch, which Tao would otherwise regenerate.
+        tao.particles("BEGINNING").write(tmp_path / "bunch.h5")
+        tao.cmd(f"set beam_init position_file = {tmp_path / 'bunch.h5'}")
+        tao.track_beam(track_end="END")
+        tracked = TaoBunchLength(tao, 0)(ix_end)
+
+    assert linear < 0.8 * initial
+    assert linear == pytest.approx(tracked, rel=1e-3)
+
+
+def test_tabulated_wake_without_tao_bunch_warns(tmp_path: pathlib.Path) -> None:
+    with make_tao(tmp_path, ZLONG_LATTICE) as tao:
+        with pytest.warns(UserWarning, match="no Tao bunch"):
+            input = ImpactZInput.from_tao(tao)
+    assert len(input.file_data["500"]) == 401
 
 
 def test_short_table_warns_at_run_time(tmp_path: pathlib.Path) -> None:
@@ -294,7 +330,7 @@ def wake_tables(input: ImpactZInput) -> dict[str, np.ndarray]:
 
 
 def test_zlong_table_keeps_its_rows(tmp_path: pathlib.Path) -> None:
-    input = zlong_input(tmp_path)
+    input = zlong_input(tmp_path, wakefield_dz=2e-4 / 400)
     assert list(input.file_data) == ["500"]
     table = input.file_data["500"]
     # Tao reports the table to about nine significant digits.
@@ -318,9 +354,18 @@ def test_zlong_table_is_rebinned(tmp_path: pathlib.Path) -> None:
 
 
 def test_wakefield_dz_per_element(tmp_path: pathlib.Path) -> None:
-    tables = wake_tables(zlong_input(tmp_path, wakefield_dz={"P1": 2e-6}))
+    input = zlong_input(tmp_path, wakefield_dz={"P1": 2e-6})
+    tables = wake_tables(input)
     assert np.diff(tables["P1"][:2, 0]) == pytest.approx(2e-6)
-    assert np.diff(tables["P3"][:2, 0]) == pytest.approx(0.5e-6)
+
+    # Without tracking, P3 gets the mesh width of the bunch generated at the
+    # start, whose length a drift keeps. IMPACT-Z pads it by a cell at each end.
+    P = input.initial_particles
+    assert P is not None
+    bunch_length = np.ptp(P.t) * c_light * P["mean_beta"]
+    assert np.diff(tables["P3"][:2, 0]) == pytest.approx(
+        bunch_length / (input.nz - 3), rel=1e-3
+    )
 
     with pytest.raises(ValueError, match="P9"):
         zlong_input(tmp_path, wakefield_dz={"P9": 2e-6})

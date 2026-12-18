@@ -2726,10 +2726,12 @@ class ImpactZInput(BaseModel):
             once or per element name. It should equal the longitudinal mesh
             width IMPACT-Z bins the bunch at in that element: the bunch length
             there divided by `nz - 3`, as IMPACT-Z pads the bunch by a cell at
-            each end. A bin-averaged table is only
-            correct at that width. If None, each table keeps its Bmad spacing,
-            which is exact when the table was built at the IMPACT-Z mesh
-            width. See `beamphysics.wakefields.BinnedWakefield.rebin`.
+            each end. A bin-averaged table is only correct at that width.
+            Elements without a value get it from the Tao bunch: its tracked
+            length if Tao has tracked it there, otherwise the bunch at the
+            start, generated from `beam_init` if needed, transported with the
+            linear transfer matrix. See
+            `beamphysics.wakefields.BinnedWakefield.rebin`.
 
         Returns
         -------
@@ -2759,6 +2761,7 @@ class ImpactZInput(BaseModel):
             include_collimation=include_collimation,
             wakefield_zmax=wakefield_zmax,
             wakefield_dz=wakefield_dz,
+            nz=nz,
         )
 
         input = state.to_input(
