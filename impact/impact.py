@@ -1118,8 +1118,14 @@ class Impact(CommandWrapper):
             Spacing to rebin tabulated (`z_long`) wakes to [m], once or per
             element name: the IMPACT-T mesh width at that element, the bunch
             length there divided by header["Nz"] - 1. A bin-averaged table is
-            only correct at that width. If omitted, each table keeps its Bmad
-            spacing.
+            only correct at that width. Elements without a value get it from
+            the Tao bunch: its tracked length, or the bunch at the start
+            transported with the linear transfer matrix.
+
+        nz : int, optional
+            Number of longitudinal mesh points, header["Nz"]. Tabulated wakes
+            are rebinned to the mesh width it gives, so set it here rather than
+            changing header["Nz"] afterwards.
 
         Returns
         -------

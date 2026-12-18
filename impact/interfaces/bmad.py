@@ -474,7 +474,9 @@ def tao_create_impact_quadrupole_ele(tao, ele_id, *, default_radius=0.01, name=N
     return {"ele": ele, "line": line}
 
 
-def tao_create_impact_wakefield_eles(tao, zmax=None, n=None, which="model", dz=None):
+def tao_create_impact_wakefield_eles(
+    tao, zmax=None, n=None, which="model", dz=None, nz=32
+):
     """
     Create Impact-T wakefield elements from the short-range wakes in a Tao lattice.
 
@@ -499,9 +501,16 @@ def tao_create_impact_wakefield_eles(tao, zmax=None, n=None, which="model", dz=N
         Which Tao model to use, by default "model".
     dz : float or dict of str to float, optional
         Spacing to rebin tabulated (`z_long`) wakes to [m], given once or per
-        element name: the IMPACT-T mesh width at that element. A bin-averaged
-        table is only correct at that width. If omitted, each table keeps its
-        Bmad spacing. See `beamphysics.wakefields.BinnedWakefield.rebin`.
+        element name: the IMPACT-T mesh width at that element, the bunch length
+        there divided by `nz - 1`. A bin-averaged table is only correct at that
+        width. Elements without a value get it from the Tao bunch: its tracked
+        length if Tao has tracked it there, otherwise the bunch at the start,
+        generated from `beam_init` if needed, transported with the linear
+        transfer matrix. Without either, a table keeps its Bmad spacing, with a
+        warning. See `beamphysics.wakefields.BinnedWakefield.rebin`.
+    nz : int, optional
+        Number of IMPACT-T longitudinal mesh points, header["Nz"], used to find
+        the mesh width from the bunch length. By default 32.
 
     Returns
     -------
@@ -529,13 +538,14 @@ def tao_create_impact_wakefield_eles(tao, zmax=None, n=None, which="model", dz=N
     from beamphysics.wakefields import BinnedWakefield
     from pytao.model import ElementHead
 
-    from ..wakefields import check_wakefield_dz_names, wakefield_dz_for
+    from ..wakefields import TaoBunchLength, check_wakefield_dz_names, wakefield_dz_for
 
     # impact.z imports impact.impact, which imports this module.
     from ..z.interfaces.bmad import wakefield_from_tao
 
     unique_name = tao_unique_names(tao)
     check_wakefield_dz_names(dz, set(unique_name.values()))
+    bunch_length = TaoBunchLength(tao, 0, which=which)
     ixs = tao.lat_list("*", "ele.ix_ele", flags="-array_out -no_slaves")
 
     lattice = []
@@ -554,6 +564,18 @@ def tao_create_impact_wakefield_eles(tao, zmax=None, n=None, which="model", dz=N
         if isinstance(info.wakefield, BinnedWakefield):
             # Shortens the range rather than coarsening the spacing at the row limit.
             element_dz = wakefield_dz_for(dz, name)
+            if element_dz is None:
+                length = bunch_length(ix_ele)
+                if length is None:
+                    warnings.warn(
+                        f"Element {name} has a tabulated wake, but there is no Tao "
+                        "bunch to find the Impact-T mesh width from, so the table "
+                        "keeps its Bmad spacing. Set beam_init in Tao, or pass "
+                        "wakefield_dz."
+                    )
+                else:
+                    # Impact-T bins the bunch over its full length on nz points.
+                    element_dz = length / (nz - 1)
             wakefield = info.wakefield.rebin(
                 info.wakefield.dz if element_dz is None else element_dz,
                 zmax=zmax,
@@ -617,6 +639,7 @@ def tao_create_impact_lattice_and_fieldmaps(
     n_coef=30,
     wakefield_zmax=None,
     wakefield_dz=None,
+    nz=32,
 ):
     """
     Create an Impact-T style lattice and fieldmaps from a running PyTao Tao instance.
@@ -654,6 +677,10 @@ def tao_create_impact_lattice_and_fieldmaps(
     wakefield_dz : float or dict of str to float, optional
         Spacing to rebin tabulated (`z_long`) wakes to [m], once or per element
         name. See `tao_create_impact_wakefield_eles`.
+
+    nz : int, optional
+        Number of Impact-T longitudinal mesh points, by default 32. See
+        `tao_create_impact_wakefield_eles`.
 
     Returns
     -------
@@ -759,7 +786,7 @@ def tao_create_impact_lattice_and_fieldmaps(
         lattice.append(ele)
 
     wake_eles, wake_tables = tao_create_impact_wakefield_eles(
-        tao, zmax=wakefield_zmax, dz=wakefield_dz
+        tao, zmax=wakefield_zmax, dz=wakefield_dz, nz=nz
     )
     lattice += wake_eles
     fieldmaps.update(wake_tables)
@@ -789,6 +816,7 @@ def impact_from_tao(
     write_beam_eles="monitor::*",
     wakefield_zmax=None,
     wakefield_dz=None,
+    nz=None,
 ):
     """
     Create a complete Impact object from a running Pytao Tao instance.
@@ -822,14 +850,26 @@ def impact_from_tao(
     wakefield_dz: float or dict of str to float, optional
          Spacing to rebin tabulated (`z_long`) wakes to [m], once or per element
          name: the IMPACT-T mesh width at that element, the bunch length there
-         divided by header["Nz"] - 1. If omitted, each table keeps its Bmad
-         spacing. See `tao_create_impact_wakefield_eles`.
+         divided by header["Nz"] - 1. Elements without a value get it from
+         the Tao bunch. See `tao_create_impact_wakefield_eles`.
+
+    nz: int, optional
+         Number of longitudinal mesh points, header["Nz"]. Tabulated wakes are
+         rebinned to the mesh width it gives, so set it here rather than
+         changing header["Nz"] afterwards. Defaults to the Impact default.
 
     Returns
     -------
     impact_object: Impact
         Converted Impact object
     """
+
+    # Create blank object
+    if cls is None:
+        from impact import Impact as cls
+    I = cls()
+    if nz is not None:
+        I.header["Nz"] = nz
 
     lattice, fieldmaps = tao_create_impact_lattice_and_fieldmaps(
         tao,
@@ -841,12 +881,9 @@ def impact_from_tao(
         write_beam_eles=write_beam_eles,
         wakefield_zmax=wakefield_zmax,
         wakefield_dz=wakefield_dz,
+        nz=I.header["Nz"],
     )
 
-    # Create blank object
-    if cls is None:
-        from impact import Impact as cls
-    I = cls()
     I.input["fieldmaps"].update(fieldmaps)
 
     # Remove default eles

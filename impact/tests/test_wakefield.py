@@ -3,6 +3,7 @@ from contextlib import contextmanager
 
 import numpy as np
 import pytest
+from beamphysics.particles import c_light
 from beamphysics.interfaces.impact import create_impact_t_wakefield_data
 from beamphysics.wakefields import (
     BinnedWakefield,
@@ -220,6 +221,8 @@ def tao_for(tmp_path, contents, sig_z=10e-6):
     lattice = tmp_path / "zlong.bmad"
     lattice.write_text(contents)
     with Tao(lattice_file=str(lattice), noplot=True) as tao:
+        # Tao seeds from the clock by default; a fixed seed keeps the tests repeatable.
+        tao.cmd("set global random_seed = 1")
         BeamInit(
             bunch_charge=1e-9,
             n_particle=5000,
@@ -249,7 +252,7 @@ ZLONG = TabularWakefield.from_wakefield(WAKE, zmax=2e-4, n=401)
 
 def test_zlong_table_keeps_its_rows(tmp_path):
     with tao_for(tmp_path, zlong_lattice(ZLONG, lumped=True)) as tao:
-        tables = wake_tables(Impact.from_tao(tao))
+        tables = wake_tables(Impact.from_tao(tao, wakefield_dz=2e-4 / 400))
 
     data, length = tables["P1"]
     assert length == pytest.approx(2e-4, rel=1e-6)
@@ -264,21 +267,25 @@ def test_zlong_table_is_rebinned(tmp_path):
         tables = wake_tables(Impact.from_tao(tao, wakefield_dz={"P1": 2e-6}))
         with pytest.raises(ValueError, match="P9"):
             Impact.from_tao(tao, wakefield_dz={"P9": 2e-6})
+        # The conversion generated a bunch at the start, which a drift keeps.
+        P = tao.particles("BEGINNING")
 
     data, length = tables["P1"]
     expected = BinnedWakefield(2e-4 / 400, ZLONG.W_data[::-1]).rebin(2e-6)
     assert length == pytest.approx(expected.default_zmax, rel=1e-9)
     np.testing.assert_allclose(data[:, 0], expected.W_data[::-1], rtol=1e-6)
-    # P3 keeps the Bmad spacing.
-    assert len(tables["P3"][0]) == 401
+    # P3 gets the mesh width of that bunch, its length over the default Nz - 1.
+    data, length = tables["P3"]
+    bunch_length = np.ptp(P.t) * c_light * P["mean_beta"]
+    assert length / (len(data) - 1) == pytest.approx(bunch_length / 31, rel=1e-3)
 
 
 def test_zlong_row_limit_shortens_the_range(tmp_path):
     fine = TabularWakefield.from_wakefield(WAKE, zmax=2e-4, n=1601)
     with tao_for(tmp_path, zlong_lattice(fine)) as tao:
-        data, length = wake_tables(Impact.from_tao(tao))["P1"]
+        data, length = wake_tables(Impact.from_tao(tao, wakefield_dz=1.25e-7))["P1"]
         with pytest.warns(UserWarning, match="shorter than zmax"):
-            Impact.from_tao(tao, wakefield_zmax=2e-4)
+            Impact.from_tao(tao, wakefield_dz=1.25e-7, wakefield_zmax=2e-4)
 
     assert len(data) == 1000
     assert length == pytest.approx(999 * 1.25e-7, rel=1e-6)
@@ -301,9 +308,10 @@ def test_rebinned_singular_wake_matches_bmad(tmp_path):
         P.drift_to_t()
 
         losses = {}
-        for name, dz in (("resampled", None), ("rebinned", np.ptp(P.z) / (nz - 1))):
-            I = Impact.from_tao(tao, wakefield_dz=dz, wakefield_zmax=2e-3)
-            I.header["Nz"] = nz
+        # Rebinned automatically to the mesh width of the tracked bunch, or kept
+        # at the Bmad spacing.
+        for name, dz in (("bmad_spacing", delta), ("rebinned", None)):
+            I = Impact.from_tao(tao, nz=nz, wakefield_dz=dz, wakefield_zmax=2e-3)
             I.initial_particles = P
             I.run()
             losses[name] = (
@@ -312,4 +320,13 @@ def test_rebinned_singular_wake_matches_bmad(tmp_path):
 
     bmad_loss = P0["mean_energy"] - P1["mean_energy"]
     assert losses["rebinned"] == pytest.approx(bmad_loss, rel=0.02)
-    assert losses["resampled"] > 1.1 * bmad_loss
+    assert losses["bmad_spacing"] > 1.1 * bmad_loss
+
+
+def test_tabulated_wake_without_tao_bunch_warns(tmp_path):
+    lattice = tmp_path / "zlong.bmad"
+    lattice.write_text(zlong_lattice(ZLONG))
+    with Tao(lattice_file=str(lattice), noplot=True) as tao:
+        with pytest.warns(UserWarning, match="no Tao bunch"):
+            data, _ = wake_tables(Impact.from_tao(tao))["P1"]
+    assert len(data) == 401
