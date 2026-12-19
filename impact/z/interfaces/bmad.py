@@ -1172,6 +1172,247 @@ def wakefield_from_tao(
     )
 
 
+# A wake at a point, such as a lumped wake on a marker, is carried by a drift
+# this long, since IMPACT-Z applies a wake per meter along an element.
+POINT_WAKE_LENGTH = 1e-6
+
+
+def wakefield_rfdata(
+    wakefield: PseudomodeWakefield | BinnedWakefield,
+    dz: float | None = None,
+    nz: int | None = None,
+    zmax: float | None = None,
+    name: str = "",
+) -> np.ndarray:
+    """
+    Build the IMPACT-Z table for a short-range wake.
+
+    IMPACT-Z bins the bunch at its mesh width and reads the table at multiples
+    of it, so the table holds bin averages of the wake at that width, `dz`. A
+    pseudo-mode wake is integrated into those bins, and a tabulated wake is
+    rebinned to them, both preserving the integral of the wake. The table
+    covers the `nz` mesh points over which IMPACT-Z bins the bunch, and at
+    least `zmax`.
+
+    Parameters
+    ----------
+    wakefield : PseudomodeWakefield or BinnedWakefield
+        The wake, as read by `wakefield_from_tao`.
+    dz : float or None, optional
+        IMPACT-Z mesh width (m). If None, a pseudo-mode wake is sampled over its
+        natural range, and a tabulated wake keeps its Bmad spacing, with a
+        warning.
+    nz : int or None, optional
+        Number of IMPACT-Z longitudinal mesh points. If None, a pseudo-mode
+        wake is binned over its natural range.
+    zmax : float or None, optional
+        Smallest trailing distance (m) the table covers.
+    name : str, optional
+        Element name, for messages.
+
+    Returns
+    -------
+    np.ndarray
+        The four-column IMPACT-Z wakefield table.
+    """
+    if dz is None:
+        if isinstance(wakefield, BinnedWakefield):
+            warnings.warn(
+                f"Element {name!r} has a tabulated wake, but there is no Tao "
+                "bunch to find the IMPACT-Z mesh width from, so the table "
+                "keeps its Bmad spacing. Set beam_init in Tao, or pass "
+                "wakefield_dz.",
+                stacklevel=3,
+            )
+            return create_impact_z_wakefield_rfdata(
+                wakefield.rebin(
+                    wakefield.dz, zmax=zmax, max_rows=IMPACT_Z_MAX_WAKEFIELD_ROWS
+                )
+            )
+        table_zmax = wakefield.default_zmax
+        if zmax is not None:
+            table_zmax = max(table_zmax, zmax)
+        return create_impact_z_wakefield_rfdata(wakefield, zmax=table_zmax)
+
+    logger.info(f"Element {name} wake table binned at dz = {dz:.6e} m")
+    # IMPACT-Z reads the table up to nz mesh widths behind the head.
+    covered = wakefield.default_zmax if nz is None else nz * dz
+    if zmax is not None:
+        covered = max(covered, zmax)
+    if not isinstance(wakefield, BinnedWakefield):
+        n = math.ceil(covered / dz * (1 - 1e-9)) + 1
+        if n > IMPACT_Z_MAX_WAKEFIELD_ROWS:
+            # Keep the spacing, which resolves the self-kick, and shorten the range.
+            n = IMPACT_Z_MAX_WAKEFIELD_ROWS
+            warnings.warn(
+                f"Element {name!r}: the wake table is limited to {n} rows at "
+                f"dz = {dz:.6e} m, covering {(n - 1) * dz:.6e} m, less than the "
+                f"{covered:.6e} m requested.",
+                stacklevel=3,
+            )
+        wakefield = BinnedWakefield.from_wakefield(wakefield, zmax=(n - 1) * dz, n=n)
+        return create_impact_z_wakefield_rfdata(wakefield)
+    return create_impact_z_wakefield_rfdata(
+        wakefield.rebin(dz, zmax=covered, max_rows=IMPACT_Z_MAX_WAKEFIELD_ROWS)
+    )
+
+
+def wakefield_switches(
+    tao: Tao,
+    ele_id: str | int,
+    name: str,
+    length: float,
+    which: Which = "model",
+    wakefield_zmax: float | None = None,
+    wakefield_dz: float | Callable[[], float | None] | None = None,
+    wakefield_nz: int | None = None,
+    file_data: dict[str, np.ndarray] | None = None,
+    next_file_id: int = 500,
+) -> (
+    tuple[
+        RfcavityStructureWakefield,
+        RfcavityStructureWakefield,
+        dict[str, np.ndarray],
+        bool,
+    ]
+    | None
+):
+    """
+    The IMPACT-Z switches that apply an element's short-range wake.
+
+    The `RfcavityStructureWakefield` (-41) element is a switch: it enables the
+    wake for everything that follows, so the wake is bracketed by an on and an
+    off. IMPACT-Z applies it per meter along the elements between them.
+
+    Parameters
+    ----------
+    tao : Tao
+    ele_id : str or int
+        The element carrying the wake.
+    name : str
+        Name for the switches.
+    length : float
+        Length (m) the wake is applied over. A Bmad wake with
+        `scale_with_length` is per meter; a lumped one is divided by this
+        length. A lumped wake on a zero-length element is applied over a drift
+        of `POINT_WAKE_LENGTH`, and a per-meter one has no effect.
+    which, wakefield_zmax, wakefield_dz, wakefield_nz
+        As for `element_from_tao`.
+    file_data : dict, optional
+        Existing tables, reused when identical.
+    next_file_id : int, optional
+        File ID for a new table.
+
+    Returns
+    -------
+    tuple or None
+        The on and off switches, any new table by file ID, and whether the wake
+        needs a `POINT_WAKE_LENGTH` drift to act over. None if the element has
+        no short-range longitudinal wake, or no effect.
+    """
+    wake_info = wakefield_from_tao(tao, ele_id, which=which)
+    if wake_info is None:
+        return None
+
+    point_wake = length == 0.0
+    if wake_info.scale_with_length:
+        if point_wake:
+            return None
+        scale = 1.0
+    else:
+        # A lumped Bmad wake gives the same total kick spread over the length.
+        scale = 1.0 / (POINT_WAKE_LENGTH if point_wake else length)
+
+    dz = wakefield_dz() if callable(wakefield_dz) else wakefield_dz
+    table = wakefield_rfdata(
+        wake_info.wakefield, dz=dz, nz=wakefield_nz, zmax=wakefield_zmax, name=name
+    )
+
+    new_data: dict[str, np.ndarray] = {}
+    for existing_id, existing_data in (file_data or {}).items():
+        if np.array_equal(existing_data, table):
+            logger.debug(f"Element {name} reusing wakefield from {existing_id}")
+            file_id = int(existing_id)
+            break
+    else:
+        logger.debug(f"Element {name} new wakefield {next_file_id}")
+        file_id = next_file_id
+        new_data[str(file_id)] = table
+
+    def switch(suffix: str, enable: float) -> RfcavityStructureWakefield:
+        return RfcavityStructureWakefield(
+            name=f"{name}_WAKE_{suffix}",
+            file_id=file_id,
+            scale=scale,
+            enable_wakefield=enable,
+        )
+
+    return switch("ON", 1.0), switch("OFF", -1.0), new_data, point_wake
+
+
+def super_lord_wake_spans(
+    tao: Tao,
+    ele_ids: Sequence[int],
+    ix_uni: int = 1,
+    ix_branch: int = 0,
+    which: Which = "model",
+) -> dict[int, tuple[int, int]]:
+    """
+    Super lords carrying a wake, and the tracking elements they span.
+
+    An element split by superposition keeps its wake on its super lord; the
+    slices that are tracked have none. Bmad applies the lord's wake once, in the
+    slice holding the lord's center.
+
+    Parameters
+    ----------
+    tao : Tao
+    ele_ids : sequence of int
+        Indices of the tracking elements being converted, in order.
+    ix_uni, ix_branch : int, optional
+        Universe and branch.
+    which : {"model", "base", "design"}, optional
+        Which Tao lattice to use.
+
+    Returns
+    -------
+    dict of int to (int, int)
+        For each lord whose center lies in the converted range, its index
+        mapped to the first and last converted tracking elements it spans.
+    """
+    kwargs = dict(ix_uni=str(ix_uni), ix_branch=str(ix_branch), which=which)
+    track = [int(ix) for ix in tao.lat_list("*", "ele.ix_ele", **kwargs)]
+    track_s = dict(zip(track, tao.lat_list("*", "ele.s", **kwargs)))
+    converted = [ix for ix in ele_ids if ix in track_s]
+    if not converted:
+        return {}
+    lords = [
+        int(ix)
+        for ix in tao.lat_list(
+            "*", "ele.ix_ele", flags="-array_out -no_slaves", **kwargs
+        )
+        if ix > max(track)
+    ]
+
+    spans: dict[int, tuple[int, int]] = {}
+    for ix_lord in lords:
+        lord_id = f"{ix_uni}@{ix_branch}>>{ix_lord}"
+        if not ElementHead.model_validate(tao.ele_head(lord_id, which=which)).has_wake:
+            continue
+        s_end = float(tao.ele_head(lord_id, which=which)["s"])
+        length = float(tao.ele_gen_attribs(lord_id, which=which)["L"])
+        s_start = s_end - length
+        center = s_start + length / 2
+        if not track_s[converted[0]] - 1e-9 <= center <= track_s[converted[-1]]:
+            continue
+        # Tracking elements ending within the lord's extent.
+        tol = 1e-9 * max(1.0, abs(s_end))
+        inside = [ix for ix in converted if s_start + tol < track_s[ix] <= s_end + tol]
+        if inside:
+            spans[ix_lord] = (inside[0], inside[-1])
+    return spans
+
+
 def element_from_tao(
     tao: Tao,
     ele_id: str | int,
@@ -1186,6 +1427,7 @@ def element_from_tao(
     file_data: dict[str, np.ndarray] | None = None,
     wakefield_zmax: float | None = None,
     wakefield_dz: float | Callable[[], float | None] | None = None,
+    wakefield_nz: int | None = None,
 ) -> tuple[list[AnyInputElement], dict[str, np.ndarray]]:
     """
     Create beam elements from Tao data.
@@ -1229,8 +1471,11 @@ def element_from_tao(
         Spacing to rebin a tabulated (`z_long`) wake to, in meters: the
         longitudinal mesh width IMPACT-Z uses at this element, the bunch length
         there divided by `nz - 3`. A callable is called only for a tabulated
-        wake, and may return None. If None, the Bmad table keeps its own
-        spacing, with a warning. See `BinnedWakefield.rebin`.
+        wake, and may return None. If None, a tabulated wake keeps its Bmad
+        spacing, with a warning. See `wakefield_rfdata`.
+    wakefield_nz : int or None, optional
+        Number of IMPACT-Z longitudinal mesh points, so that a wake table
+        covers the bunch. See `wakefield_rfdata`.
 
     Returns
     -------
@@ -1290,112 +1535,75 @@ def element_from_tao(
             raise type(ex)(f"Element {name!r} (id={ele_id}): {ex}") from ex
 
         if converted is None:
-            return [], {}
+            if not ElementHead.model_validate(info).has_wake:
+                return [], {}
+            inner_elements = []
+        else:
+            inner_ele, rfdata = converted
+            inner_elements = [inner_ele]
+            assert "bmad_sc" in inner_ele.metadata
+            assert "bmad_csr" in inner_ele.metadata
 
-        inner_ele, rfdata = converted
-        inner_elements = [inner_ele]
+            if rfdata is not None:
+                assert isinstance(inner_ele, SolenoidWithRFCavity)
 
-        assert "bmad_sc" in inner_ele.metadata
-        assert "bmad_csr" in inner_ele.metadata
+                for existing_id, existing_data in (file_data or {}).items():
+                    if np.array_equal(existing_data, rfdata):
+                        logger.debug(
+                            f"Element {inner_ele.name} reusing rfdata from {existing_id}"
+                        )
+                        inner_ele.file_id = int(existing_id)
+                        break
+                else:
+                    logger.debug(f"Element {inner_ele.name} new rfdata {next_file_id}")
+                    inner_ele.file_id = next_file_id
+                    data[str(next_file_id)] = rfdata
+                    next_file_id += 1
 
-        if rfdata is not None:
-            assert isinstance(inner_ele, SolenoidWithRFCavity)
+            if isinstance(inner_ele, Dipole):
+                ref_tilt = cast(float, info["REF_TILT"])
+                if ref_tilt != 0.0:
+                    leading_elements.append(RotateBeam(tilt=ref_tilt))
+                    trailing_elements.insert(0, RotateBeam(tilt=-ref_tilt))
 
-            for existing_id, existing_data in (file_data or {}).items():
-                if np.array_equal(existing_data, rfdata):
-                    logger.debug(
-                        f"Element {inner_ele.name} reusing rfdata from {existing_id}"
-                    )
-                    inner_ele.file_id = int(existing_id)
-                    break
-            else:
-                logger.debug(f"Element {inner_ele.name} new rfdata {next_file_id}")
-                inner_ele.file_id = next_file_id
-                data[str(next_file_id)] = rfdata
-                next_file_id += 1
-
-        if isinstance(inner_ele, Dipole):
-            ref_tilt = cast(float, info["REF_TILT"])
-            if ref_tilt != 0.0:
-                leading_elements.append(RotateBeam(tilt=ref_tilt))
-                trailing_elements.insert(0, RotateBeam(tilt=-ref_tilt))
-
-    wake_info = None
     # Validated from the head already in `info`, avoiding another Tao call.
     if ElementHead.model_validate(info).has_wake:
-        wake_info = wakefield_from_tao(tao, ele_id, which=which)
-    if wake_info is not None:
-        # Bmad scales the kick by the element length when `scale_with_length` is
-        # set, matching the per-meter wake IMPACT-Z integrates over the element.
-        # A lumped Bmad wake has to be divided by the length to give the same
-        # total kick.
-        scale = 1.0
-        if not wake_info.scale_with_length:
-            length = sum(ele.length for ele in inner_elements)
-            if length <= 0.0:
-                raise NotImplementedError(
-                    f"Element {name!r} (id={ele_id}) has a lumped wakefield "
-                    "(scale_with_length = False) but no length, so it cannot be "
-                    "expressed as the per-meter wake IMPACT-Z applies"
-                )
-            scale = 1.0 / length
-
-        wakefield = wake_info.wakefield
-        if isinstance(wakefield, BinnedWakefield):
-            # Shortens the range rather than coarsening the spacing at the row limit.
-            dz = wakefield_dz() if callable(wakefield_dz) else wakefield_dz
-            if dz is None:
-                warnings.warn(
-                    f"Element {name!r} has a tabulated wake, but there is no Tao "
-                    "bunch to find the IMPACT-Z mesh width from, so the table "
-                    "keeps its Bmad spacing. Set beam_init in Tao, or pass "
-                    "wakefield_dz.",
-                    stacklevel=2,
-                )
-            else:
-                logger.info(f"Element {name} wake table rebinned to dz = {dz:.6e} m")
-            wakefield = wakefield.rebin(
-                wakefield.dz if dz is None else dz,
-                zmax=wakefield_zmax,
-                max_rows=IMPACT_Z_MAX_WAKEFIELD_ROWS,
-            )
-            table = create_impact_z_wakefield_rfdata(wakefield)
-        else:
-            zmax = wakefield.default_zmax
-            if wakefield_zmax is not None:
-                zmax = max(zmax, wakefield_zmax)
-            table = create_impact_z_wakefield_rfdata(wakefield, zmax=zmax)
-
-        for existing_id, existing_data in {**(file_data or {}), **data}.items():
-            if np.array_equal(existing_data, table):
-                logger.debug(f"Element {name} reusing wakefield from {existing_id}")
-                wake_file_id = int(existing_id)
-                break
-        else:
-            logger.debug(f"Element {name} new wakefield {next_file_id}")
-            wake_file_id = next_file_id
-            data[str(next_file_id)] = table
-            next_file_id += 1
-
-        # The -41 element is a switch: it enables the wake for everything that
-        # follows, so the element has to be bracketed by an on and an off.
-        leading_elements.append(
-            RfcavityStructureWakefield(
-                name=f"{name}_WAKE_ON",
-                file_id=wake_file_id,
-                scale=scale,
-                enable_wakefield=1.0,
-            )
+        switches = wakefield_switches(
+            tao,
+            ele_id,
+            name=name,
+            length=sum(ele.length for ele in inner_elements),
+            which=which,
+            wakefield_zmax=wakefield_zmax,
+            wakefield_dz=wakefield_dz,
+            wakefield_nz=wakefield_nz,
+            file_data={**(file_data or {}), **data},
+            next_file_id=next_file_id,
         )
-        trailing_elements.insert(
-            0,
-            RfcavityStructureWakefield(
-                name=f"{name}_WAKE_OFF",
-                file_id=wake_file_id,
-                scale=scale,
-                enable_wakefield=-1.0,
-            ),
-        )
+        if switches is not None:
+            wake_on, wake_off, table_data, point_wake = switches
+            data.update(table_data)
+            next_file_id += len(table_data)
+            leading_elements.append(wake_on)
+            trailing_elements.insert(0, wake_off)
+            if point_wake:
+                inner_elements.append(
+                    Drift(
+                        length=POINT_WAKE_LENGTH,
+                        name=f"{name}_WAKE",
+                        steps=1,
+                        map_steps=1,
+                        radius=1.0,
+                        metadata={
+                            "bmad_csr": ele_csr_enabled(
+                                ele_methods_info, global_csr_flag
+                            ),
+                            "bmad_sc": ele_space_charge_enabled(
+                                ele_methods_info, global_csr_flag
+                            ),
+                        },
+                    )
+                )
 
     if any(should_switch_integrator(ele) for ele in inner_elements):
         leading_elements.append(
@@ -1525,7 +1733,11 @@ class ConversionState:
         def mesh_width(ele_id: int) -> float | None:
             # IMPACT-Z pads the bunch by a mesh cell at each end.
             length = bunch_length(ele_id)
-            return None if length is None else length / (nz - 3)
+            if length is None:
+                return None
+            # The estimate is good to about a percent; rounding lets elements
+            # with the same wake share a table.
+            return float(f"{length / (nz - 3):.3g}")
 
         lattice: list[AnyInputElement] = [
             WriteFull(name="initial_particles", file_id=initial_particles_file_id),
@@ -1538,7 +1750,44 @@ class ConversionState:
 
         file_data: dict[str, np.ndarray] = {}
 
+        # Wakes on super lords, switched on and off around the slices they span.
+        lord_spans = super_lord_wake_spans(
+            tao,
+            list(self.idx_to_name),
+            ix_uni=self.ix_uni,
+            ix_branch=self.ix_branch,
+            which=self.which,
+        )
+        lord_wake_on: dict[int, list[RfcavityStructureWakefield]] = {}
+        lord_wake_off: dict[int, list[RfcavityStructureWakefield]] = {}
+        for ix_lord, (first, last) in lord_spans.items():
+            lord_id = f"{self.ix_uni}@{self.ix_branch}>>{ix_lord}"
+            lord_name = str(tao.ele_head(lord_id, which=self.which)["name"])
+            switches = wakefield_switches(
+                tao,
+                lord_id,
+                name=lord_name,
+                length=float(tao.ele_gen_attribs(lord_id, which=self.which)["L"]),
+                which=self.which,
+                wakefield_zmax=wakefield_zmax,
+                wakefield_dz=wakefield_dz_for(wakefield_dz, lord_name)
+                or functools.partial(mesh_width, last),
+                wakefield_nz=nz,
+                file_data=file_data,
+                next_file_id=rfdata_file_id,
+            )
+            if switches is None:
+                continue
+            wake_on, wake_off, table_data, _ = switches
+            file_data.update(table_data)
+            rfdata_file_id += len(table_data)
+            for ele in (wake_on, wake_off):
+                ele.metadata["bmad_id"] = ix_lord
+            lord_wake_on.setdefault(first, []).append(wake_on)
+            lord_wake_off.setdefault(last, []).append(wake_off)
+
         for ele_id, name in self.idx_to_name.items():
+            lattice.extend(lord_wake_on.get(ele_id, []))
             try:
                 z_elems, elem_data = element_from_tao(
                     tao,
@@ -1555,6 +1804,7 @@ class ConversionState:
                     wakefield_zmax=wakefield_zmax,
                     wakefield_dz=wakefield_dz_for(wakefield_dz, name)
                     or functools.partial(mesh_width, ele_id),
+                    wakefield_nz=nz,
                 )
             except UnusableElementError as ex:
                 logger.debug("Skipping element: %s (%s)", ele_id, ex)
@@ -1570,6 +1820,7 @@ class ConversionState:
                         file_data[key] = value
                     rfdata_file_id = max(int(key) for key in elem_data) + 1
 
+                lattice.extend(lord_wake_off.pop(ele_id, []))
                 if ele_id in write_at_ids:
                     if lattice and isinstance(lattice[-1], WriteFull):
                         # Don't duplicate WriteFulls
@@ -1583,6 +1834,8 @@ class ConversionState:
                             )
                         )
                         output_file_id += 1
+            # A lord's wake is switched off even if its last slice is skipped.
+            lattice.extend(lord_wake_off.pop(ele_id, []))
 
         for dipole, drift in zip(lattice, lattice[1:]):
             if isinstance(dipole, Dipole) and isinstance(drift, Drift):
