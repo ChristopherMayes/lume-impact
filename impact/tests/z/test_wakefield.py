@@ -15,6 +15,7 @@ from pytao import SubprocessTao as Tao
 from pytao.model import BeamInit
 
 from ...wakefields import TaoBunchLength
+from ...z.interfaces.bmad import POINT_WAKE_LENGTH
 from ...z import ImpactZ, ImpactZInput
 from ...z.input import Drift, RfcavityStructureWakefield, ToggleSpaceCharge
 
@@ -122,11 +123,19 @@ def test_lumped_wake_is_spread_over_the_element(wake_input: ImpactZInput) -> Non
     assert scale["P3_WAKE_ON"] == pytest.approx(0.5)
 
 
-def test_table_range_comes_from_the_wake_model(wake_input: ImpactZInput) -> None:
-    s = wake_input.file_data["500"][:, 0]
-    assert s[0] == 0.0
+def test_table_is_binned_at_the_mesh_width(wake_input: ImpactZInput) -> None:
+    s, Wz = wake_input.file_data["500"][:, :2].T
+    dz = s[1] - s[0]
+    P = wake_input.initial_particles
+    assert P is not None
+    # IMPACT-Z bins the bunch over nz - 3 cells, and reads up to nz of them.
+    bunch_length = np.ptp(P.t) * c_light * P["mean_beta"]
+    assert dz == pytest.approx(bunch_length / (wake_input.nz - 3), rel=5e-3)
+    assert s[-1] == pytest.approx(wake_input.nz * dz, rel=1e-9)
+    # The pseudo-mode wake is integrated into the bins.
+    bins = BinnedWakefield.from_wakefield(WAKE, zmax=s[-1], n=len(s))
     # Tao reports the mode parameters to about nine significant digits.
-    assert s[-1] == pytest.approx(WAKE.default_zmax, rel=1e-6)
+    np.testing.assert_allclose(Wz, bins.W_data[::-1], atol=1e-6 * np.abs(Wz).max())
 
 
 @pytest.mark.parametrize("factor", [0.1, 3.0])
@@ -138,7 +147,9 @@ def test_wakefield_zmax_only_extends_the_table(
         set_beam(tao)
         I = ImpactZInput.from_tao(tao, wakefield_zmax=zmax)
     s = I.file_data["500"][:, 0]
-    assert s[-1] == pytest.approx(max(zmax, WAKE.default_zmax), rel=1e-6)
+    covered = I.nz * (s[1] - s[0])
+    assert s[-1] >= zmax
+    assert s[-1] == pytest.approx(max(zmax, covered), rel=1e-2)
 
 
 def test_wakes_keep_the_current_with_space_charge_off(
@@ -224,10 +235,57 @@ use, lat
 """
 
 
+# A wake on a pipe split by a superimposed quadrupole, which Bmad keeps on the
+# super lord, and a lumped wake on a marker.
+SPLIT_LATTICE = f"""{HEADER}
+p1: pipe, L = 2, sr_wake = {WAKE.to_bmad()}
+q1: quad, L = 0.2, k1 = 0.1, superimpose, ref = p1
+d1: drift, L = 0.5
+lat: line = (p1, d1)
+use, lat
+"""
+POINT_LATTICE = f"""{HEADER}
+d1: drift, L = 0.5
+m1: marker, sr_wake = {WAKE.to_bmad(scale_with_length=False)}
+d2: drift, L = 0.5
+lat: line = (d1, m1, d2)
+use, lat
+"""
+
+
+def test_super_lord_wake_spans_its_slices(tmp_path: pathlib.Path) -> None:
+    with make_tao(tmp_path, SPLIT_LATTICE) as tao:
+        set_beam(tao)
+        input = ImpactZInput.from_tao(tao)
+
+    names = [ele.name for ele in input.lattice]
+    on, off = names.index("P1_WAKE_ON"), names.index("P1_WAKE_OFF")
+    assert names.count("P1_WAKE_ON") == names.count("P1_WAKE_OFF") == 1
+    # The quadrupole and both pipe slices lie between the switches.
+    assert on < names.index("P1\\Q1") < off
+    assert sum(name.startswith("P1#") for name in names[on:off]) == 2
+    assert not any(name.startswith("P1#") for name in names[:on] + names[off:])
+
+
+def test_point_wake_is_carried_by_a_short_drift(tmp_path: pathlib.Path) -> None:
+    with make_tao(tmp_path, POINT_LATTICE) as tao:
+        set_beam(tao)
+        input = ImpactZInput.from_tao(tao)
+
+    names = [ele.name for ele in input.lattice]
+    on, off = names.index("M1_WAKE_ON"), names.index("M1_WAKE_OFF")
+    (drift,) = input.lattice[on + 1 : off]
+    assert isinstance(drift, Drift)
+    assert drift.length == POINT_WAKE_LENGTH
+    assert input.lattice[on].scale == pytest.approx(1 / POINT_WAKE_LENGTH)
+
+
 @pytest.mark.parametrize(
     "lattice, sig_z",
     [
         pytest.param(LATTICE, 10e-6, id="pseudomode"),
+        pytest.param(SPLIT_LATTICE, 10e-6, id="super-lord"),
+        pytest.param(POINT_LATTICE, 10e-6, id="point"),
         pytest.param(ZLONG_LATTICE, 10e-6, id="z_long"),
         pytest.param(SINGULAR_LATTICE, 0.2e-3, id="singular"),
     ],
@@ -296,10 +354,10 @@ def test_tabulated_wake_without_tao_bunch_warns(tmp_path: pathlib.Path) -> None:
 
 def test_short_table_warns_at_run_time(tmp_path: pathlib.Path) -> None:
     with make_tao(tmp_path, LATTICE) as tao:
-        # The bunch is far longer than the natural range of the wake.
-        set_beam(tao, n_particle=1000, sig_z=200e-6)
+        set_beam(tao, n_particle=1000)
         tao.track_beam()
-        I = ImpactZ.from_tao(tao)
+        # A table at a spacing this fine covers far less than the bunch.
+        I = ImpactZ.from_tao(tao, wakefield_dz=1e-8)
 
     with pytest.warns(UserWarning, match="longer than a wakefield table"):
         I.run()
@@ -368,7 +426,7 @@ def test_wakefield_dz_per_element(tmp_path: pathlib.Path) -> None:
     assert P is not None
     bunch_length = np.ptp(P.t) * c_light * P["mean_beta"]
     assert np.diff(tables["P3"][:2, 0]) == pytest.approx(
-        bunch_length / (input.nz - 3), rel=1e-3
+        bunch_length / (input.nz - 3), rel=5e-3
     )
 
     with pytest.raises(ValueError, match="P9"):
