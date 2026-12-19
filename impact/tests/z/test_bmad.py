@@ -622,3 +622,47 @@ def test_crab_cavity_converts_only_when_off(
 
     (drift,) = [ele for ele in input.lattice if isinstance(ele, IZ.Drift)]
     assert drift.length == pytest.approx(1.2)
+
+
+CSR_BEND_LATTICE = """\
+    no_digested
+    beginning[beta_a] = 10.
+    beginning[beta_b] = 10.
+    beginning[e_tot] = 1e9
+
+    parameter[geometry] = open
+    parameter[particle] = electron
+
+    b1: sbend, l = 1, angle = 0.05, ref_tilt = {ref_tilt}
+    mid: marker, superimpose, ref = b1
+    d1: drift, l = 2
+    d2: drift, l = 1
+
+    lat: line = (b1, d1, d2)
+    use, lat
+"""
+
+
+@pytest.mark.parametrize("ref_tilt", [0.0, np.pi / 2])
+def test_split_csr_bend_converts_whole(tmp_path: pathlib.Path, ref_tilt: float) -> None:
+    with tao_with_lattice(
+        tmp_path=tmp_path, contents=CSR_BEND_LATTICE.format(ref_tilt=ref_tilt)
+    ) as tao:
+        tao.cmds(
+            [
+                "set bmad_com csr_and_space_charge_on = T",
+                "set ele b1 csr_method = 1_dim",
+                "set ele d1 csr_method = 1_dim",
+            ]
+        )
+        assert len(tao.lat_list("b1#*", "ele.ix_ele")) == 2
+        input = ImpactZInput.from_tao(tao)
+
+    # One dipole for the whole bend, so the CSR entrance transient starts once.
+    (dipole,) = [ele for ele in input.lattice if isinstance(ele, IZ.Dipole)]
+    assert dipole.name == "B1"
+    assert dipole.length == pytest.approx(1.0)
+    # The rotations around a tilted bend do not stop the CSR of the following drift.
+    assert dipole.input_switch == 501.0
+    names = [ele.name for ele in input.lattice]
+    assert names.index("B1") < names.index("WRITE_MID") < names.index("D1")
