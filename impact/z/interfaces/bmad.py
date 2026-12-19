@@ -1350,19 +1350,31 @@ def wakefield_switches(
     return switch("ON", 1.0), switch("OFF", -1.0), new_data, point_wake
 
 
-def super_lord_wake_spans(
+class SuperLordSpan(NamedTuple):
+    """A super lord, and the converted tracking elements it spans."""
+
+    name: str
+    key: str
+    has_wake: bool
+    first: int
+    last: int
+    slices: list[int]
+    complete: bool
+
+
+def super_lord_spans(
     tao: Tao,
     ele_ids: Sequence[int],
     ix_uni: int = 1,
     ix_branch: int = 0,
     which: Which = "model",
-) -> dict[int, tuple[int, int]]:
+) -> dict[int, SuperLordSpan]:
     """
-    Super lords carrying a wake, and the tracking elements they span.
+    Super lords, and the tracking elements they span.
 
-    An element split by superposition keeps its wake on its super lord; the
-    slices that are tracked have none. Bmad applies the lord's wake once, in the
-    slice holding the lord's center.
+    Bmad splits an element overlapped by superposition into slices, and keeps
+    the element itself as their super lord. Its wake stays on the lord: Bmad
+    applies it once, in the slice holding the lord's center.
 
     Parameters
     ----------
@@ -1376,13 +1388,17 @@ def super_lord_wake_spans(
 
     Returns
     -------
-    dict of int to (int, int)
-        For each lord whose center lies in the converted range, its index
-        mapped to the first and last converted tracking elements it spans.
+    dict of int to SuperLordSpan
+        For each lord whose center lies in the converted range, by index: the
+        first and last converted tracking elements ending within it, its
+        slices, of the lord's key and nonzero length, and whether all of it is
+        in the converted range.
     """
     kwargs = dict(ix_uni=str(ix_uni), ix_branch=str(ix_branch), which=which)
     track = [int(ix) for ix in tao.lat_list("*", "ele.ix_ele", **kwargs)]
     track_s = dict(zip(track, tao.lat_list("*", "ele.s", **kwargs)))
+    track_length = dict(zip(track, tao.lat_list("*", "ele.l", **kwargs)))
+    track_key = dict(zip(track, tao.lat_list("*", "ele.key", **kwargs)))
     converted = [ix for ix in ele_ids if ix in track_s]
     if not converted:
         return {}
@@ -1394,22 +1410,37 @@ def super_lord_wake_spans(
         if ix > max(track)
     ]
 
-    spans: dict[int, tuple[int, int]] = {}
+    range_start = track_s[converted[0]] - track_length[converted[0]]
+    range_end = track_s[converted[-1]]
+    spans: dict[int, SuperLordSpan] = {}
     for ix_lord in lords:
         lord_id = f"{ix_uni}@{ix_branch}>>{ix_lord}"
-        if not ElementHead.model_validate(tao.ele_head(lord_id, which=which)).has_wake:
+        head = tao.ele_head(lord_id, which=which)
+        attribs = tao.ele_gen_attribs(lord_id, which=which)
+        # Overlay and group lords control attributes and have no extent.
+        if "L" not in attribs:
             continue
-        s_end = float(tao.ele_head(lord_id, which=which)["s"])
-        length = float(tao.ele_gen_attribs(lord_id, which=which)["L"])
+        s_end = float(head["s"])
+        length = float(attribs["L"])
         s_start = s_end - length
-        center = s_start + length / 2
-        if not track_s[converted[0]] - 1e-9 <= center <= track_s[converted[-1]]:
-            continue
-        # Tracking elements ending within the lord's extent.
         tol = 1e-9 * max(1.0, abs(s_end))
+        if not range_start - tol <= s_start + length / 2 <= range_end + tol:
+            continue
         inside = [ix for ix in converted if s_start + tol < track_s[ix] <= s_end + tol]
-        if inside:
-            spans[ix_lord] = (inside[0], inside[-1])
+        if not inside:
+            continue
+        key = str(head["key"])
+        spans[ix_lord] = SuperLordSpan(
+            name=str(head["name"]),
+            key=key,
+            has_wake=ElementHead.model_validate(head).has_wake,
+            first=inside[0],
+            last=inside[-1],
+            slices=[
+                ix for ix in inside if track_key[ix] == key and track_length[ix] > 0
+            ],
+            complete=range_start - tol <= s_start and s_end <= range_end + tol,
+        )
     return spans
 
 
@@ -1750,28 +1781,39 @@ class ConversionState:
 
         file_data: dict[str, np.ndarray] = {}
 
-        # Wakes on super lords, switched on and off around the slices they span.
-        lord_spans = super_lord_wake_spans(
+        lord_spans = super_lord_spans(
             tao,
             list(self.idx_to_name),
             ix_uni=self.ix_uni,
             ix_branch=self.ix_branch,
             which=self.which,
         )
+        # A bend split by superposition is converted whole, from its lord: IMPACT-Z
+        # starts the CSR entrance transient at the start of each dipole element.
+        # Zero-length elements within it move to its exit.
+        bend_lords = {
+            span.slices[0]: (ix_lord, span)
+            for ix_lord, span in lord_spans.items()
+            if span.key.lower() in {"sbend", "rbend"} and span.complete and span.slices
+        }
+        merged_slices = {ix for _, span in bend_lords.values() for ix in span.slices}
+
+        # Other wakes on super lords, switched on and off around their slices.
         lord_wake_on: dict[int, list[RfcavityStructureWakefield]] = {}
         lord_wake_off: dict[int, list[RfcavityStructureWakefield]] = {}
-        for ix_lord, (first, last) in lord_spans.items():
+        for ix_lord, span in lord_spans.items():
+            if not span.has_wake or span.slices and span.slices[0] in bend_lords:
+                continue
             lord_id = f"{self.ix_uni}@{self.ix_branch}>>{ix_lord}"
-            lord_name = str(tao.ele_head(lord_id, which=self.which)["name"])
             switches = wakefield_switches(
                 tao,
                 lord_id,
-                name=lord_name,
+                name=span.name,
                 length=float(tao.ele_gen_attribs(lord_id, which=self.which)["L"]),
                 which=self.which,
                 wakefield_zmax=wakefield_zmax,
-                wakefield_dz=wakefield_dz_for(wakefield_dz, lord_name)
-                or functools.partial(mesh_width, last),
+                wakefield_dz=wakefield_dz_for(wakefield_dz, span.name)
+                or functools.partial(mesh_width, span.last),
                 wakefield_nz=nz,
                 file_data=file_data,
                 next_file_id=rfdata_file_id,
@@ -1783,15 +1825,23 @@ class ConversionState:
             rfdata_file_id += len(table_data)
             for ele in (wake_on, wake_off):
                 ele.metadata["bmad_id"] = ix_lord
-            lord_wake_on.setdefault(first, []).append(wake_on)
-            lord_wake_off.setdefault(last, []).append(wake_off)
+            lord_wake_on.setdefault(span.first, []).append(wake_on)
+            lord_wake_off.setdefault(span.last, []).append(wake_off)
 
         for ele_id, name in self.idx_to_name.items():
             lattice.extend(lord_wake_on.get(ele_id, []))
+            convert_id: int | str = ele_id
+            if ele_id in bend_lords:
+                ix_lord, span = bend_lords[ele_id]
+                convert_id = f"{self.ix_uni}@{self.ix_branch}>>{ix_lord}"
+                name = span.name
+            elif ele_id in merged_slices:
+                lattice.extend(lord_wake_off.pop(ele_id, []))
+                continue
             try:
                 z_elems, elem_data = element_from_tao(
                     tao,
-                    ele_id,
+                    convert_id,
                     which=self.which,
                     name=name,
                     verbose=verbose,
@@ -1837,17 +1887,21 @@ class ConversionState:
             # A lord's wake is switched off even if its last slice is skipped.
             lattice.extend(lord_wake_off.pop(ele_id, []))
 
-        for dipole, drift in zip(lattice, lattice[1:]):
-            if isinstance(dipole, Dipole) and isinstance(drift, Drift):
-                drift_csr_enabled = cast(bool, drift.metadata["bmad_csr"])
-                if dipole.csr_enabled and drift_csr_enabled:
-                    dipole.set_csr(enabled=True, following_drift=True)
-                elif dipole.csr_enabled and not drift_csr_enabled:
-                    dipole.set_csr(enabled=True, following_drift=False)
-                elif not dipole.csr_enabled and drift_csr_enabled:
-                    raise NotImplementedError(
-                        "Dipole without CSR -> Drift with CSR is not supported in Impact-Z"
-                    )
+        # IMPACT-Z applies the transient CSR of a bend in every element after it,
+        # up to the next bend, if the bend's switch enables it. Zero-length
+        # elements, such as the rotations around a tilted bend, are skipped.
+        lengthy = [ele for ele in lattice if ele.length > 0]
+        for dipole, following in zip(lengthy, lengthy[1:]):
+            if not isinstance(dipole, Dipole) or isinstance(following, Dipole):
+                continue
+            following_csr = bool(following.metadata.get("bmad_csr", False))
+            if dipole.csr_enabled:
+                dipole.set_csr(enabled=True, following_drift=following_csr)
+            elif following_csr:
+                raise NotImplementedError(
+                    f"{following.name} has CSR after {dipole.name}, which has none; "
+                    "IMPACT-Z applies CSR after a bend only if the bend has it"
+                )
 
         lattice.append(
             WriteFull(name="final_particles", file_id=final_particles_file_id)
