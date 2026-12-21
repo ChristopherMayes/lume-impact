@@ -525,6 +525,7 @@ def kicker_from_tao_info(
     metadata: InputElementMetadata = {
         "bmad_csr": ele_csr_enabled(ele_methods_info, global_csr_flag),
         "bmad_sc": ele_space_charge_enabled(ele_methods_info, global_csr_flag),
+        "bmad_csr_ds_step": float(info.get("CSR_DS_STEP", 0.0)),
     }
 
     # Normalized (unitless) kick strengths.  `KICK` is the hkicker/vkicker
@@ -627,7 +628,11 @@ def single_element_from_tao_info(
     radius = get_element_radius(x1_limit, x2_limit, y1_limit, y2_limit, default=0.03)
     csr = ele_csr_enabled(ele_methods_info, global_csr_flag)
     space_charge = ele_space_charge_enabled(ele_methods_info, global_csr_flag)
-    metadata: InputElementMetadata = {"bmad_csr": csr, "bmad_sc": space_charge}
+    metadata: InputElementMetadata = {
+        "bmad_csr": csr,
+        "bmad_sc": space_charge,
+        "bmad_csr_ds_step": float(info.get("CSR_DS_STEP", 0.0)),
+    }
 
     if all(key in info for key in ("Y_PITCH_TOT", "X_OFFSET_TOT", "Y_OFFSET_TOT")):
         offset_x = (
@@ -1731,6 +1736,8 @@ class ConversionState:
 
     reference_kinetic_energy: float
     space_charge_mesh_size: tuple[int, int, int]
+    # Bmad's space_charge_com ds_track_step, its step for CSR tracking.
+    csr_ds_step: float
 
     omega: float
     initial_phase_ref: float
@@ -1902,6 +1909,21 @@ class ConversionState:
                     f"{following.name} has CSR after {dipole.name}, which has none; "
                     "IMPACT-Z applies CSR after a bend only if the bend has it"
                 )
+
+        # IMPACT-Z computes CSR once per step, and its transient CSR changes
+        # along a bend and the drift after it. Step it as finely as Bmad does,
+        # by csr_ds_step or else ds_track_step, rather than by Bmad's
+        # num_steps, which its CSR does not use.
+        csr_after = False
+        for ele in lengthy:
+            if isinstance(ele, Dipole):
+                csr_here = ele.csr_enabled
+                csr_after = csr_here and ele.input_switch > 500
+            else:
+                csr_here = csr_after and bool(ele.metadata.get("bmad_csr"))
+            ds = float(ele.metadata.get("bmad_csr_ds_step", 0.0)) or self.csr_ds_step
+            if csr_here and ds > 0 and hasattr(ele, "steps"):
+                ele.steps = max(ele.steps, math.ceil(ele.length / ds - 1e-9))
 
         lattice.append(
             WriteFull(name="final_particles", file_id=final_particles_file_id)
@@ -2109,6 +2131,7 @@ class ConversionState:
                 tuple[int, int, int],
                 tuple(space_charge_com["space_charge_mesh_size"]),
             ),
+            csr_ds_step=float(space_charge_com["ds_track_step"]),
         )
 
 

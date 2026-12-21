@@ -666,3 +666,26 @@ def test_split_csr_bend_converts_whole(tmp_path: pathlib.Path, ref_tilt: float) 
     assert dipole.input_switch == 501.0
     names = [ele.name for ele in input.lattice]
     assert names.index("B1") < names.index("WRITE_MID") < names.index("D1")
+
+
+def test_csr_steps_follow_bmad_csr_step(tmp_path: pathlib.Path) -> None:
+    with tao_with_lattice(
+        tmp_path=tmp_path, contents=CSR_BEND_LATTICE.format(ref_tilt=0.0)
+    ) as tao:
+        tao.cmds(
+            [
+                "set bmad_com csr_and_space_charge_on = T",
+                "set space_charge_com ds_track_step = 0.1",
+                "set ele b1 csr_method = 1_dim",
+                "set ele d1 csr_method = 1_dim",
+                "set ele d1 csr_ds_step = 0.5",
+            ]
+        )
+        d2_steps = int(tao.ele_gen_attribs("d2")["NUM_STEPS"])
+        input = ImpactZInput.from_tao(tao)
+
+    steps = {ele.name: ele.steps for ele in input.lattice if ele.length > 0}
+    # IMPACT-Z computes CSR once per step: step like Bmad's CSR, not num_steps.
+    assert steps["B1"] == 10
+    assert steps["D1"] == 4
+    assert steps["D2"] == d2_steps
