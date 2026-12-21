@@ -21,7 +21,7 @@ dependencies:
   - pydantic-settings
   - rich
   - tqdm
-  - pip
+  - pip>=26.2.2
   # Developer
   - bmad>=20260223.1
   - pytao>=1.2.4

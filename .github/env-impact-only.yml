@@ -8,7 +8,7 @@ dependencies:
   - python>=3.11
   # ...and since that python is the one on PATH, it needs pip for the
   # workflow's `python -m pip install` steps
-  - pip
+  - pip>=26.2.2
   - impact-t=*=mpi_openmpi*
   - impact-z=*=mpi_openmpi*
   # Well, also bmad for PyTao tests
