@@ -525,9 +525,12 @@ def test_check_initial_particles(tmp_path: pathlib.Path) -> None:
 
     input = IZ.ImpactZInput.from_tao(tao)
 
-    # Tao adds data such as spin and s, which ParticleGroup equality also compares.
-    for key in ("x", "px", "y", "py", "z", "pz", "t", "status", "weight"):
-        np.testing.assert_allclose(input.initial_particles[key], P0[key])
+    assert input.initial_particles is not None
+    initial_particles = input.initial_particles.copy()
+    for key in set(initial_particles.data) - set(P0.data):
+        initial_particles.data.pop(key)
+
+    assert initial_particles == P0
 
     input.space_charge_off()
 

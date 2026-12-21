@@ -589,6 +589,7 @@ class Impact(CommandWrapper):
             fname,
             verbose=self.verbose,
             cathode_kinetic_energy_ref=cathode_kinetic_energy_ref,
+            n_columns=9,
         )
 
         if update_header:
@@ -599,8 +600,6 @@ class Impact(CommandWrapper):
                         f"{start_str}: Replaced {k} with {v} according to initial particles"
                     )
 
-            # These need to be set
-            H["Flagdist"] = 16
             # Clear out scale factors
             for k in ["xscale", "pxscale", "yscale", "pyscale", "zscale", "pzscale"]:
                 if H[k] != 1.0:
@@ -660,7 +659,7 @@ class Impact(CommandWrapper):
                 )
 
         # Symlink
-        elif self.header["Flagdist"] == 16:
+        elif self.header["Flagdist"] in (16, 166):
             src = self.input["input_particle_file"]
             dest = os.path.join(path, "partcl.data")
 
@@ -791,8 +790,10 @@ class Impact(CommandWrapper):
         )
         self._units.update(STATIC_UNITS)
 
-        if "initial_particles" in g:
-            self.initial_particles = ParticleGroup(h5=g["initial_particles"])
+        if "particles" in g and ("initial_particles" in g["particles"]):
+            self.initial_particles = ParticleGroup(
+                h5=g["particles"]["initial_particles"]
+            )
 
         if "control_groups" in g:
             self.group = archive.read_control_groups_h5(
@@ -1213,6 +1214,8 @@ class Impact(CommandWrapper):
     def __str__(self):
         path = self.path
         s = header_str(self.header)
+        if self.initial_particles is not None:
+            s += f"Initial particles: {self.initial_particles}\n"
         if self.finished:
             s += "Impact-T finished in " + path
         elif self.configured:
@@ -1226,7 +1229,10 @@ class Impact(CommandWrapper):
         Simple repr showing the number of particles and the stop z.
         """
         memloc = hex(id(self))
-        np = self.header["Np"]
+        if self.initial_particles is not None:
+            np = len(self.initial_particles)
+        else:
+            np = self.header["Np"]
         z = self.stop
         return f"<Impact with {np} particles, stopping at {z} m, at {memloc}>"
 
