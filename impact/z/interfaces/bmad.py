@@ -1056,210 +1056,211 @@ class WakefieldInfo(NamedTuple):
     wakefield: PseudomodeWakefield | BinnedWakefield
     scale_with_length: bool
 
+    @classmethod
+    def from_tao(
+        cls,
+        tao: Tao,
+        ele_id: str | int,
+        which: Which = "model",
+    ) -> WakefieldInfo | None:
+        """
+        Read an element's short-range longitudinal wakefield from Tao.
 
-def wakefield_from_tao(
-    tao: Tao,
-    ele_id: str | int,
-    which: Which = "model",
-) -> WakefieldInfo | None:
-    """
-    Read an element's short-range longitudinal wakefield from Tao.
+        Bmad writes a short-range wake either as a tabulated `z_long` wake or as a
+        sum of pseudo-modes
 
-    Bmad writes a short-range wake either as a tabulated `z_long` wake or as a
-    sum of pseudo-modes
+            W(z) = A exp(d z) sin(2 pi phi + k z),   z <= 0
 
-        W(z) = A exp(d z) sin(2 pi phi + k z),   z <= 0
+        which is the form openPMD-beamphysics uses as well, apart from Bmad giving
+        the phase in units of 2 pi. The sign convention also agrees: a positive
+        longitudinal wake is energy-losing.
 
-    which is the form openPMD-beamphysics uses as well, apart from Bmad giving
-    the phase in units of 2 pi. The sign convention also agrees: a positive
-    longitudinal wake is energy-losing.
+        A `z_long` table is read as a `BinnedWakefield`: Bmad applies it as bin
+        averages at its own spacing, with the first row holding twice the
+        self-kick, which is also how the IMPACT codes read their tables.
 
-    A `z_long` table is read as a `BinnedWakefield`: Bmad applies it as bin
-    averages at its own spacing, with the first row holding twice the
-    self-kick, which is also how the IMPACT codes read their tables.
+        Parameters
+        ----------
+        tao : Tao
+            The Tao instance.
+        ele_id : str or int
+            Element ID (name or index) to query.
+        which : {"model", "base", "design"}, optional
+            Which Tao model to use, by default "model".
 
-    Parameters
-    ----------
-    tao : Tao
-        The Tao instance.
-    ele_id : str or int
-        Element ID (name or index) to query.
-    which : {"model", "base", "design"}, optional
-        Which Tao model to use, by default "model".
+        Returns
+        -------
+        WakefieldInfo or None
+            The wakefield, with `amp_scale` (and for a table `z_scale`) folded in,
+            along with the element's `scale_with_length` setting. None if the
+            element has no short-range longitudinal wake.
 
-    Returns
-    -------
-    WakefieldInfo or None
-        The wakefield, with `amp_scale` (and for a table `z_scale`) folded in,
-        along with the element's `scale_with_length` setting. None if the
-        element has no short-range longitudinal wake.
+        Raises
+        ------
+        NotImplementedError
+            If the element carries a short-range transverse wake, both a `z_long`
+            table and pseudo-modes, a `z_long` table with a nonzero
+            `smoothing_sigma`, a position dependence or `time_based` set, or
+            pseudo-modes with a nonunit `z_scale` or a position dependence. The
+            IMPACT codes read a wake table that is a function of the trailing
+            distance alone.
+        """
+        wake = tao.ele(ele_id, which=which, defaults=False, wake=True).wake
+        if wake is None:
+            return None
 
-    Raises
-    ------
-    NotImplementedError
-        If the element carries a short-range transverse wake, both a `z_long`
-        table and pseudo-modes, a `z_long` table with a nonzero
-        `smoothing_sigma`, a position dependence or `time_based` set, or
-        pseudo-modes with a nonunit `z_scale` or a position dependence. The
-        IMPACT codes read a wake table that is a function of the trailing
-        distance alone.
-    """
-    wake = tao.ele(ele_id, which=which, defaults=False, wake=True).wake
-    if wake is None:
-        return None
-
-    # Also checked early, as an element may carry only a transverse wake.
-    if wake.sr_trans.table:
-        raise NotImplementedError(
-            "Short-range transverse wakes are not supported by this conversion"
-        )
-
-    modes = wake.sr_long.table
-
-    # pytao's typed wake data does not include the z_long table or its settings.
-    if wake.has_sr_z_long:
-        if modes:
+        # Also checked early, as an element may carry only a transverse wake.
+        if wake.sr_trans.table:
             raise NotImplementedError(
-                "A short-range wake with both a `z_long` table and pseudo-modes is "
-                "not supported by this conversion"
+                "Short-range transverse wakes are not supported by this conversion"
             )
-        z_long = cast(dict, tao.ele_wake(ele_id, "sr_z_long", which=which))
-        if float(z_long["smoothing_sigma"]) != 0.0:
-            raise NotImplementedError(
-                f"`z_long` smoothing_sigma={z_long['smoothing_sigma']} is not "
-                "supported; the IMPACT codes cannot reproduce it"
-            )
-        if str(z_long["position_dependence"]).lower() != "none":
-            raise NotImplementedError(
-                f"`z_long` position_dependence={z_long['position_dependence']!r} "
-                "is not supported; only 'none' is"
-            )
-        if z_long["time_based"]:
-            raise NotImplementedError("Time-based `z_long` wakes are not supported")
 
-        rows = tao.ele_wake(ele_id, "sr_z_long_table", which=which)
-        return WakefieldInfo(
-            wakefield=BinnedWakefield.from_bmad(
-                cast(np.ndarray, rows),
-                amp_scale=wake.sr_amp_scale,
-                z_scale=wake.sr_z_scale,
-            ),
+        modes = wake.sr_long.table
+
+        # pytao's typed wake data does not include the z_long table or its settings.
+        if wake.has_sr_z_long:
+            if modes:
+                raise NotImplementedError(
+                    "A short-range wake with both a `z_long` table and pseudo-modes is "
+                    "not supported by this conversion"
+                )
+            z_long = cast(dict, tao.ele_wake(ele_id, "sr_z_long", which=which))
+            if float(z_long["smoothing_sigma"]) != 0.0:
+                raise NotImplementedError(
+                    f"`z_long` smoothing_sigma={z_long['smoothing_sigma']} is not "
+                    "supported; the IMPACT codes cannot reproduce it"
+                )
+            if str(z_long["position_dependence"]).lower() != "none":
+                raise NotImplementedError(
+                    f"`z_long` position_dependence={z_long['position_dependence']!r} "
+                    "is not supported; only 'none' is"
+                )
+            if z_long["time_based"]:
+                raise NotImplementedError("Time-based `z_long` wakes are not supported")
+
+            rows = tao.ele_wake(ele_id, "sr_z_long_table", which=which)
+            return cls(
+                wakefield=BinnedWakefield.from_bmad(
+                    cast(np.ndarray, rows),
+                    amp_scale=wake.sr_amp_scale,
+                    z_scale=wake.sr_z_scale,
+                ),
+                scale_with_length=bool(wake.sr_scale_with_length),
+            )
+
+        if not modes:
+            return None
+
+        if wake.sr_z_scale != 1.0:
+            raise NotImplementedError(
+                f"Short-range wake z_scale={wake.sr_z_scale} is not supported; only 1.0 is"
+            )
+
+        pseudomodes = []
+        for amplitude, damping, wavenumber, phase, position_dependence in modes:
+            if str(position_dependence).lower() != "none":
+                raise NotImplementedError(
+                    f"Short-range wake position_dependence={position_dependence!r} "
+                    "is not supported; only 'none' is"
+                )
+            pseudomodes.append(
+                Pseudomode(
+                    A=wake.sr_amp_scale * float(amplitude),
+                    d=float(damping),
+                    k=float(wavenumber),
+                    phi=2.0 * np.pi * float(phase),
+                )
+            )
+
+        return cls(
+            wakefield=PseudomodeWakefield(pseudomodes),
             scale_with_length=bool(wake.sr_scale_with_length),
         )
 
-    if not modes:
-        return None
+    def to_impact_z_rfdata(
+        self,
+        dz: float | None = None,
+        nz: int | None = None,
+        zmax: float | None = None,
+        name: str = "",
+    ) -> np.ndarray:
+        """
+        Build the IMPACT-Z table for a short-range wake.
 
-    if wake.sr_z_scale != 1.0:
-        raise NotImplementedError(
-            f"Short-range wake z_scale={wake.sr_z_scale} is not supported; only 1.0 is"
-        )
+        IMPACT-Z bins the bunch at its mesh width and reads the table at multiples
+        of it, so the table holds bin averages of the wake at that width, `dz`. A
+        pseudo-mode wake is integrated into those bins, and a tabulated wake is
+        rebinned to them, both preserving the integral of the wake. The table
+        covers the `nz` mesh points over which IMPACT-Z bins the bunch, and at
+        least `zmax`.
 
-    pseudomodes = []
-    for amplitude, damping, wavenumber, phase, position_dependence in modes:
-        if str(position_dependence).lower() != "none":
-            raise NotImplementedError(
-                f"Short-range wake position_dependence={position_dependence!r} "
-                "is not supported; only 'none' is"
+        Parameters
+        ----------
+        dz : float or None, optional
+            IMPACT-Z mesh width (m). If None, a pseudo-mode wake is sampled over its
+            natural range, and a tabulated wake keeps its Bmad spacing, with a
+            warning.
+        nz : int or None, optional
+            Number of IMPACT-Z longitudinal mesh points. If None, a pseudo-mode
+            wake is binned over its natural range.
+        zmax : float or None, optional
+            Smallest trailing distance (m) the table covers.
+        name : str, optional
+            Element name, for messages.
+
+        Returns
+        -------
+        np.ndarray
+            The four-column IMPACT-Z wakefield table.
+        """
+        wakefield = self.wakefield
+        if dz is None:
+            if isinstance(wakefield, BinnedWakefield):
+                warnings.warn(
+                    f"Element {name!r} has a tabulated wake, but there is no Tao "
+                    "bunch to find the IMPACT-Z mesh width from, so the table "
+                    "keeps its Bmad spacing. Set beam_init in Tao, or pass "
+                    "wakefield_dz.",
+                    stacklevel=3,
+                )
+                return create_impact_z_wakefield_rfdata(
+                    wakefield.rebin(
+                        wakefield.dz, zmax=zmax, max_rows=IMPACT_Z_MAX_WAKEFIELD_ROWS
+                    )
+                )
+            table_zmax = wakefield.default_zmax
+            if zmax is not None:
+                table_zmax = max(table_zmax, zmax)
+            return create_impact_z_wakefield_rfdata(wakefield, zmax=table_zmax)
+
+        logger.info(f"Element {name} wake table binned at dz = {dz:.6e} m")
+        # IMPACT-Z reads the table up to nz mesh widths behind the head.
+        covered = wakefield.default_zmax if nz is None else nz * dz
+        if zmax is not None:
+            covered = max(covered, zmax)
+        if not isinstance(wakefield, BinnedWakefield):
+            n = math.ceil(covered / dz * (1 - 1e-9)) + 1
+            if n > IMPACT_Z_MAX_WAKEFIELD_ROWS:
+                # Keep the spacing, which resolves the self-kick, and shorten the range.
+                n = IMPACT_Z_MAX_WAKEFIELD_ROWS
+                warnings.warn(
+                    f"Element {name!r}: the wake table is limited to {n} rows at "
+                    f"dz = {dz:.6e} m, covering {(n - 1) * dz:.6e} m, less than the "
+                    f"{covered:.6e} m requested.",
+                    stacklevel=3,
+                )
+            wakefield = BinnedWakefield.from_wakefield(
+                wakefield, zmax=(n - 1) * dz, n=n
             )
-        pseudomodes.append(
-            Pseudomode(
-                A=wake.sr_amp_scale * float(amplitude),
-                d=float(damping),
-                k=float(wavenumber),
-                phi=2.0 * np.pi * float(phase),
-            )
+            return create_impact_z_wakefield_rfdata(wakefield)
+        return create_impact_z_wakefield_rfdata(
+            wakefield.rebin(dz, zmax=covered, max_rows=IMPACT_Z_MAX_WAKEFIELD_ROWS)
         )
-
-    return WakefieldInfo(
-        wakefield=PseudomodeWakefield(pseudomodes),
-        scale_with_length=bool(wake.sr_scale_with_length),
-    )
 
 
 # A wake at a point, such as a lumped wake on a marker, is carried by a drift
 # this long, since IMPACT-Z applies a wake per meter along an element.
 POINT_WAKE_LENGTH = 1e-6
-
-
-def wakefield_rfdata(
-    wakefield: PseudomodeWakefield | BinnedWakefield,
-    dz: float | None = None,
-    nz: int | None = None,
-    zmax: float | None = None,
-    name: str = "",
-) -> np.ndarray:
-    """
-    Build the IMPACT-Z table for a short-range wake.
-
-    IMPACT-Z bins the bunch at its mesh width and reads the table at multiples
-    of it, so the table holds bin averages of the wake at that width, `dz`. A
-    pseudo-mode wake is integrated into those bins, and a tabulated wake is
-    rebinned to them, both preserving the integral of the wake. The table
-    covers the `nz` mesh points over which IMPACT-Z bins the bunch, and at
-    least `zmax`.
-
-    Parameters
-    ----------
-    wakefield : PseudomodeWakefield or BinnedWakefield
-        The wake, as read by `wakefield_from_tao`.
-    dz : float or None, optional
-        IMPACT-Z mesh width (m). If None, a pseudo-mode wake is sampled over its
-        natural range, and a tabulated wake keeps its Bmad spacing, with a
-        warning.
-    nz : int or None, optional
-        Number of IMPACT-Z longitudinal mesh points. If None, a pseudo-mode
-        wake is binned over its natural range.
-    zmax : float or None, optional
-        Smallest trailing distance (m) the table covers.
-    name : str, optional
-        Element name, for messages.
-
-    Returns
-    -------
-    np.ndarray
-        The four-column IMPACT-Z wakefield table.
-    """
-    if dz is None:
-        if isinstance(wakefield, BinnedWakefield):
-            warnings.warn(
-                f"Element {name!r} has a tabulated wake, but there is no Tao "
-                "bunch to find the IMPACT-Z mesh width from, so the table "
-                "keeps its Bmad spacing. Set beam_init in Tao, or pass "
-                "wakefield_dz.",
-                stacklevel=3,
-            )
-            return create_impact_z_wakefield_rfdata(
-                wakefield.rebin(
-                    wakefield.dz, zmax=zmax, max_rows=IMPACT_Z_MAX_WAKEFIELD_ROWS
-                )
-            )
-        table_zmax = wakefield.default_zmax
-        if zmax is not None:
-            table_zmax = max(table_zmax, zmax)
-        return create_impact_z_wakefield_rfdata(wakefield, zmax=table_zmax)
-
-    logger.info(f"Element {name} wake table binned at dz = {dz:.6e} m")
-    # IMPACT-Z reads the table up to nz mesh widths behind the head.
-    covered = wakefield.default_zmax if nz is None else nz * dz
-    if zmax is not None:
-        covered = max(covered, zmax)
-    if not isinstance(wakefield, BinnedWakefield):
-        n = math.ceil(covered / dz * (1 - 1e-9)) + 1
-        if n > IMPACT_Z_MAX_WAKEFIELD_ROWS:
-            # Keep the spacing, which resolves the self-kick, and shorten the range.
-            n = IMPACT_Z_MAX_WAKEFIELD_ROWS
-            warnings.warn(
-                f"Element {name!r}: the wake table is limited to {n} rows at "
-                f"dz = {dz:.6e} m, covering {(n - 1) * dz:.6e} m, less than the "
-                f"{covered:.6e} m requested.",
-                stacklevel=3,
-            )
-        wakefield = BinnedWakefield.from_wakefield(wakefield, zmax=(n - 1) * dz, n=n)
-        return create_impact_z_wakefield_rfdata(wakefield)
-    return create_impact_z_wakefield_rfdata(
-        wakefield.rebin(dz, zmax=covered, max_rows=IMPACT_Z_MAX_WAKEFIELD_ROWS)
-    )
 
 
 def wakefield_switches(
@@ -1315,7 +1316,7 @@ def wakefield_switches(
         needs a `POINT_WAKE_LENGTH` drift to act over. None if the element has
         no short-range longitudinal wake, or no effect.
     """
-    wake_info = wakefield_from_tao(tao, ele_id, which=which)
+    wake_info = WakefieldInfo.from_tao(tao, ele_id, which=which)
     if wake_info is None:
         return None
 
@@ -1329,8 +1330,8 @@ def wakefield_switches(
         scale = 1.0 / (POINT_WAKE_LENGTH if point_wake else length)
 
     dz = wakefield_dz() if callable(wakefield_dz) else wakefield_dz
-    table = wakefield_rfdata(
-        wake_info.wakefield, dz=dz, nz=wakefield_nz, zmax=wakefield_zmax, name=name
+    table = wake_info.to_impact_z_rfdata(
+        dz=dz, nz=wakefield_nz, zmax=wakefield_zmax, name=name
     )
 
     new_data: dict[str, np.ndarray] = {}
@@ -1508,10 +1509,10 @@ def element_from_tao(
         longitudinal mesh width IMPACT-Z uses at this element, the bunch length
         there divided by `nz - 3`. A callable is called only for a tabulated
         wake, and may return None. If None, a tabulated wake keeps its Bmad
-        spacing, with a warning. See `wakefield_rfdata`.
+        spacing, with a warning. See `WakefieldInfo.to_impact_z_rfdata`.
     wakefield_nz : int or None, optional
         Number of IMPACT-Z longitudinal mesh points, so that a wake table
-        covers the bunch. See `wakefield_rfdata`.
+        covers the bunch. See `WakefieldInfo.to_impact_z_rfdata`.
 
     Returns
     -------
