@@ -37,7 +37,6 @@ from ...interfaces.bmad import ele_info, tao_unique_names
 from ...wakefields import (
     TaoBunchLength,
     check_wakefield_dz_names,
-    generate_tao_bunch,
     wakefield_dz_for,
 )
 from .. import Drift, ImpactZInput
@@ -1745,6 +1744,9 @@ class ConversionState:
     tao_global: dict[str, Any]
 
     tao_id_to_elems: dict[int, list[AnyInputElement]] = field(default_factory=dict)
+    # Whether to take the initial particles and bunch lengths from the bunch
+    # Tao has tracked.
+    use_tao_beam: bool = True
 
     @property
     def n_particle(self) -> int:
@@ -1767,10 +1769,16 @@ class ConversionState:
         check_wakefield_dz_names(wakefield_dz, set(self.idx_to_name.values()))
         if nz is None:
             nz = self.space_charge_mesh_size[2]
-        bunch_length = TaoBunchLength(tao, self.ix_beginning, which=self.which)
+        bunch_length = (
+            TaoBunchLength(tao, self.ix_beginning, which=self.which)
+            if self.use_tao_beam
+            else None
+        )
 
         def mesh_width(ele_id: int) -> float | None:
             # IMPACT-Z pads the bunch by a mesh cell at each end.
+            if bunch_length is None:
+                return None
             length = bunch_length(ele_id)
             if length is None:
                 return None
@@ -2053,6 +2061,7 @@ class ConversionState:
         ix_branch: int = 0,
         which: Which = "model",
         integrator_type: IntegratorType = IntegratorType.linear_map,
+        use_tao_beam: bool = True,
     ) -> ConversionState:
         idx_to_name = get_index_to_name(
             tao,
@@ -2064,15 +2073,16 @@ class ConversionState:
 
         ix_beginning = list(idx_to_name)[0]
         ix_end = list(idx_to_name)[-1]
-        try:
-            # Without tracking, generate the bunch at the start from beam_init.
-            generate_tao_bunch(tao, ix_beginning, which=which)
-            initial_particles = export_particles(tao, ix_beginning)
-        except TaoCommandError as ex:
-            logger.warning(
-                f"Not using initial particles ({ex.errors[-1].message if ex.errors else ''})"
-            )
-            initial_particles = None
+        initial_particles = None
+        if use_tao_beam:
+            # Only a bunch that Tao has tracked; the conversion does not track.
+            try:
+                initial_particles = export_particles(tao, ix_beginning)
+            except TaoCommandError as ex:
+                logger.warning(
+                    "Not using initial particles; track the beam in Tao first to "
+                    f"use it ({ex.errors[-1].message if ex.errors else ''})"
+                )
 
         start_head = ele_head(tao, str(ix_beginning), which=which)
         start_twiss = cast(
@@ -2133,6 +2143,7 @@ class ConversionState:
                 tuple(space_charge_com["space_charge_mesh_size"]),
             ),
             csr_ds_step=float(space_charge_com["ds_track_step"]),
+            use_tao_beam=use_tao_beam,
         )
 
 

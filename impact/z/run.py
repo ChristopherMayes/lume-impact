@@ -828,6 +828,7 @@ class ImpactZ(CommandWrapper):
         integrator_type: IntegratorType = IntegratorType.linear_map,
         wakefield_zmax: float | None = None,
         wakefield_dz: float | Mapping[str, float] | None = None,
+        use_tao_beam: bool = True,
         workdir: str | pathlib.Path | None = None,
         output: Any | None = None,  # TODO
         alias: dict[str, str] | None = None,
@@ -934,6 +935,10 @@ class ImpactZ(CommandWrapper):
             bins the bunch at in that element, the bunch length there divided
             by `nz - 3`. Elements without a value get it from the Tao bunch.
             See `ImpactZInput.from_tao`.
+        use_tao_beam : bool, optional
+            Use the bunch Tao has tracked, if any, as the initial particles and
+            for the wake table spacing. The conversion never tracks. See
+            `ImpactZInput.from_tao`. Defaults to True.
 
         Returns
         -------
@@ -964,6 +969,7 @@ class ImpactZ(CommandWrapper):
             integrator_type=integrator_type,
             wakefield_zmax=wakefield_zmax,
             wakefield_dz=wakefield_dz,
+            use_tao_beam=use_tao_beam,
         )
         return cls(
             input=input,
