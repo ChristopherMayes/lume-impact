@@ -68,6 +68,7 @@ from ..input import (
     ToggleSpaceCharge,
     Wiggler,
     WriteFull,
+    _SPACE_CHARGE_OFF_ADDED,
 )
 
 if TYPE_CHECKING:
@@ -1289,6 +1290,7 @@ def wakefield_switches(
     wakefield_nz: int | None = None,
     file_data: dict[str, np.ndarray] | None = None,
     next_file_id: int = 500,
+    applied_length: float | None = None,
 ) -> (
     tuple[
         RfcavityStructureWakefield,
@@ -1323,6 +1325,11 @@ def wakefield_switches(
         Existing tables, reused when identical.
     next_file_id : int, optional
         File ID for a new table.
+    applied_length : float or None, optional
+        Length (m) of the converted elements between the switches, if less
+        than `length`, as for a super lord partly outside the converted range.
+        Bmad applies a super lord's whole wake at its center, so the whole
+        kick is spread over this length. Defaults to `length`.
 
     Returns
     -------
@@ -1336,13 +1343,16 @@ def wakefield_switches(
         return None
 
     point_wake = length == 0.0
+    if applied_length is None or point_wake:
+        applied_length = length
     if wake_info.scale_with_length:
         if point_wake:
             return None
-        scale = 1.0
+        # The kick of `length` meters of wake.
+        scale = length / applied_length if applied_length != length else 1.0
     else:
         # A lumped Bmad wake gives the same total kick spread over the length.
-        scale = 1.0 / (POINT_WAKE_LENGTH if point_wake else length)
+        scale = 1.0 / (POINT_WAKE_LENGTH if point_wake else applied_length)
 
     dz = wakefield_dz() if callable(wakefield_dz) else wakefield_dz
     table = wake_info.to_impact_z_rfdata(
@@ -1381,6 +1391,7 @@ class SuperLordSpan(NamedTuple):
     last: int
     slices: list[int]
     complete: bool
+    converted_length: float
 
 
 def super_lord_spans(
@@ -1412,8 +1423,8 @@ def super_lord_spans(
     dict of int to SuperLordSpan
         For each lord whose center lies in the converted range, by index: the
         first and last converted tracking elements ending within it, its
-        slices, of the lord's key and nonzero length, and whether all of it is
-        in the converted range.
+        slices, of the lord's key and nonzero length, whether all of it is in
+        the converted range, and the length of the converted elements within it.
     """
     kwargs = dict(ix_uni=str(ix_uni), ix_branch=str(ix_branch), which=which)
     track = [int(ix) for ix in tao.lat_list("*", "ele.ix_ele", **kwargs)]
@@ -1461,6 +1472,7 @@ def super_lord_spans(
                 ix for ix in inside if track_key[ix] == key and track_length[ix] > 0
             ],
             complete=range_start - tol <= s_start and s_end <= range_end + tol,
+            converted_length=float(sum(track_length[ix] for ix in inside)),
         )
     return spans
 
@@ -1849,6 +1861,7 @@ class ConversionState:
                 wakefield_nz=nz,
                 file_data=file_data,
                 next_file_id=rfdata_file_id,
+                applied_length=None if span.complete else span.converted_length,
             )
             if switches is None:
                 continue
@@ -1976,7 +1989,13 @@ class ConversionState:
         if self.global_csr_flag:
             lattice = toggle_space_charge(lattice)
         else:
-            lattice.insert(0, ToggleSpaceCharge(enable=False))
+            # Marked so that `ImpactZInput.space_charge_on` removes it.
+            lattice.insert(
+                0,
+                ToggleSpaceCharge(
+                    enable=False, metadata={_SPACE_CHARGE_OFF_ADDED: True}
+                ),
+            )
 
         self.tao_id_to_elems = tao_id_to_elems
         return lattice, file_data

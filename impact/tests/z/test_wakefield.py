@@ -177,16 +177,17 @@ def test_wakes_keep_the_current_with_space_charge_off(
 
 
 def test_space_charge_on_undoes_space_charge_off(wake_input: ImpactZInput) -> None:
-    toggles = [ele for ele in wake_input.lattice if isinstance(ele, ToggleSpaceCharge)]
-    toggles[0].enable = True
-    n_elements = len(wake_input.lattice)
+    toggle = ToggleSpaceCharge(enable=True)
+    wake_input.lattice.insert(2, toggle)
 
     wake_input.space_charge_off()
-    assert not toggles[0].enable
+    assert not toggle.enable
     wake_input.space_charge_on(bunch_charge=2e-9)
-    assert toggles[0].enable
-    assert len(wake_input.lattice) == n_elements
+    assert toggle.enable
     assert wake_input.bunch_charge == pytest.approx(2e-9)
+    # The ToggleSpaceCharge that from_tao added, with Bmad's space charge off.
+    toggles = [ele for ele in wake_input.lattice if isinstance(ele, ToggleSpaceCharge)]
+    assert toggles == [toggle]
 
 
 def test_space_charge_off_keeps_the_current_for_csr() -> None:
@@ -317,6 +318,23 @@ def test_super_lord_wake_spans_its_slices(tmp_path: pathlib.Path) -> None:
     assert on < names.index("P1\\Q1") < off
     assert sum(name.startswith("P1#") for name in names[on:off]) == 2
     assert not any(name.startswith("P1#") for name in names[:on] + names[off:])
+
+
+def test_partly_converted_super_lord_gets_its_whole_wake(
+    tmp_path: pathlib.Path,
+) -> None:
+    with make_tao(tmp_path, SPLIT_LATTICE) as tao:
+        set_beam(tao, track=False)
+        ix_quad = int(tao.lat_list("P1\\Q1", "ele.ix_ele")[0])
+        # From the slice holding the pipe's center, where Bmad applies its wake.
+        input = ImpactZInput.from_tao(tao, track_start=str(ix_quad))
+
+    names = [ele.name for ele in input.lattice]
+    on, off = names.index("P1_WAKE_ON"), names.index("P1_WAKE_OFF")
+    applied = sum(ele.length for ele in input.lattice[on:off])
+    assert applied == pytest.approx(1.1)
+    # The 2 m of per-meter wake, spread over the converted 1.1 m.
+    assert input.lattice[on].scale * applied == pytest.approx(2.0)
 
 
 def test_point_wake_is_carried_by_a_short_drift(tmp_path: pathlib.Path) -> None:

@@ -3237,7 +3237,8 @@ class ImpactZInput(BaseModel):
         Turn on the space-charge calculation.
 
         Sets the bunch charge, and restores any `ToggleSpaceCharge` settings
-        changed by `space_charge_off`.
+        changed by `space_charge_off`. The `ToggleSpaceCharge` that `from_tao`
+        puts at the start when Bmad's space charge is off is removed.
 
         Parameters
         ----------
