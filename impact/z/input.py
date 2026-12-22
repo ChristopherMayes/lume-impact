@@ -1757,23 +1757,20 @@ class RfcavityStructureWakefield(InputElement, element_id=-41, has_input_file=Tr
 
     The wake data are read from `rfdata{file_id}.in`, a four-column table:
 
-    ==========  ==========================================================
-    Column      Meaning
-    ==========  ==========================================================
-    ``z``       Distance behind the source particle, in meters. Must start
-                at (or be shifted to) 0 and be on a uniform grid.
-    ``Wz``      Longitudinal wake function, in V/C/m. Positive values
-                correspond to energy loss for a trailing particle.
-    ``Wx``      Horizontal transverse (dipole) wake function, in V/C/m^2.
-    ``Wy``      Vertical transverse (dipole) wake function, in V/C/m^2.
-    ==========  ==========================================================
+    | Column | Quantity | Units |
+    | --- | --- | --- |
+    | `z` | Distance behind the source particle, from 0 on a uniform grid | m |
+    | `Wz` | Longitudinal wake; positive means energy loss for a trailing particle | V/C/m |
+    | `Wx` | Horizontal transverse (dipole) wake | V/C/m² |
+    | `Wy` | Vertical transverse (dipole) wake | V/C/m² |
 
     Notes
     -----
     IMPACT-Z skips the entire collective-effects section when the beam current
     is zero, so `ImpactZInput.average_current` must be nonzero for the
-    wakefield to have any effect. Space charge itself may still be disabled
-    through the boundary type.
+    wakefield to have any effect. Space charge can still be switched off with
+    `ImpactZInput.space_charge_off`, which keeps the current and disables the
+    Poisson solve with `ToggleSpaceCharge` elements.
 
     Attributes
     ----------
@@ -2226,6 +2223,12 @@ class ZElement(NamedTuple):
     z_start: float
     z_end: float
     ele: AnyInputElement
+
+
+# Metadata keys with which space_charge_off marks the ToggleSpaceCharge elements
+# it changes or adds, so that space_charge_on can undo it.
+_SPACE_CHARGE_OFF_SAVED = "space_charge_off_saved_enable"
+_SPACE_CHARGE_OFF_ADDED = "space_charge_off_added"
 
 
 class ImpactZInput(BaseModel):
@@ -3082,8 +3085,9 @@ class ImpactZInput(BaseModel):
                     f"Initial particles is set to an empty ParticleGroup: {self.initial_particles}"
                 )
             if num_particles == 1:
+                # One particle cannot represent space charge, wakes or CSR.
                 self.current_list = [0.0]
-                self.space_charge_off()
+                self.average_current = 0.0
         elif self.distribution == DistributionType.read:
             # No particles and 'read' mode may not work:
             raise ValueError(
@@ -3183,25 +3187,55 @@ class ImpactZInput(BaseModel):
             )
         return items[0]
 
+    def _has_current_effects(self) -> bool:
+        """Whether the lattice has wakes or CSR, which IMPACT-Z applies only at nonzero current."""
+        return any(
+            isinstance(ele, RfcavityStructureWakefield)
+            or (isinstance(ele, Dipole) and ele.csr_enabled)
+            for ele in self.lattice
+        )
+
     def space_charge_off(self) -> None:
         """
         Turn off the space-charge calculation.
 
-        IMPACT-Z evaluates wakefields only at nonzero current, so when the
-        lattice has any, the current is kept and the Poisson solve is switched
-        off with `ToggleSpaceCharge` elements instead.
+        IMPACT-Z evaluates wakefields and CSR only at nonzero current, and it
+        also applies ISR in its dipoles whenever the current is nonzero. If the
+        lattice has wakes or CSR, the current is kept, and the Poisson solve is
+        switched off with `ToggleSpaceCharge` elements instead. Otherwise the
+        current is set to zero, which also turns ISR off.
+
+        `space_charge_on` undoes this, restoring any `ToggleSpaceCharge`
+        settings.
         """
-        if not any(isinstance(ele, RfcavityStructureWakefield) for ele in self.lattice):
+        if not self._has_current_effects():
             self.average_current = 0.0
             return
 
         toggles = [ele for ele in self.lattice if isinstance(ele, ToggleSpaceCharge)]
         for ele in toggles:
+            ele.metadata.setdefault(_SPACE_CHARGE_OFF_SAVED, ele.enable)
             ele.enable = False
         if not toggles:
-            self.lattice.insert(0, ToggleSpaceCharge(enable=False))
+            self.lattice.insert(
+                0,
+                ToggleSpaceCharge(
+                    enable=False, metadata={_SPACE_CHARGE_OFF_ADDED: True}
+                ),
+            )
 
     def space_charge_on(self, bunch_charge: float | None = None) -> None:
+        """
+        Turn on the space-charge calculation.
+
+        Sets the bunch charge, and restores any `ToggleSpaceCharge` settings
+        changed by `space_charge_off`.
+
+        Parameters
+        ----------
+        bunch_charge : float or None, optional
+            Bunch charge in C. Defaults to the charge of `initial_particles`.
+        """
         if bunch_charge is None:
             if self.initial_particles is None:
                 raise ValueError(
@@ -3210,6 +3244,16 @@ class ImpactZInput(BaseModel):
             bunch_charge = float(self.initial_particles.charge)
 
         self.bunch_charge = bunch_charge
+
+        lattice = []
+        for ele in self.lattice:
+            if isinstance(ele, ToggleSpaceCharge):
+                if ele.metadata.get(_SPACE_CHARGE_OFF_ADDED):
+                    continue
+                if _SPACE_CHARGE_OFF_SAVED in ele.metadata:
+                    ele.enable = bool(ele.metadata.pop(_SPACE_CHARGE_OFF_SAVED))
+            lattice.append(ele)
+        self.lattice = lattice
 
     @property
     def bunch_charge(self) -> float:

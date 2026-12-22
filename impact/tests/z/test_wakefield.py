@@ -17,7 +17,7 @@ from pytao.model import BeamInit
 from ...wakefields import TaoBunchLength
 from ...z.interfaces.bmad import POINT_WAKE_LENGTH
 from ...z import ImpactZ, ImpactZInput
-from ...z.input import Drift, RfcavityStructureWakefield, ToggleSpaceCharge
+from ...z.input import Dipole, Drift, RfcavityStructureWakefield, ToggleSpaceCharge
 
 WAKE = ResistiveWallPseudomode.from_material("copper-slac-pub-10707", radius=0.0045)
 
@@ -166,6 +166,35 @@ def test_wakes_keep_the_current_with_space_charge_off(
         for ele in wake_input.lattice
         if isinstance(ele, ToggleSpaceCharge)
     )
+
+
+def test_space_charge_on_undoes_space_charge_off(wake_input: ImpactZInput) -> None:
+    toggles = [ele for ele in wake_input.lattice if isinstance(ele, ToggleSpaceCharge)]
+    toggles[0].enable = True
+    n_elements = len(wake_input.lattice)
+
+    wake_input.space_charge_off()
+    assert not toggles[0].enable
+    wake_input.space_charge_on(bunch_charge=2e-9)
+    assert toggles[0].enable
+    assert len(wake_input.lattice) == n_elements
+    assert wake_input.bunch_charge == pytest.approx(2e-9)
+
+
+def test_space_charge_off_keeps_the_current_for_csr() -> None:
+    input = ImpactZInput(
+        lattice=[Dipole(length=1.0, angle=0.05, input_switch=201.0), Drift(length=1.0)],
+        reference_frequency=1.3e9,
+    )
+    input.bunch_charge = 1e-9
+
+    input.space_charge_off()
+    assert input.bunch_charge == pytest.approx(1e-9)
+    assert isinstance(input.lattice[0], ToggleSpaceCharge)
+    assert not input.lattice[0].enable
+
+    input.space_charge_on(bunch_charge=1e-9)
+    assert not any(isinstance(ele, ToggleSpaceCharge) for ele in input.lattice)
 
 
 def test_space_charge_off_without_wakes_zeroes_the_current() -> None:
