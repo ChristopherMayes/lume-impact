@@ -31,7 +31,7 @@ parameter[particle] = electron
 """
 
 # Two pipes with the same wake per meter, a plain drift, and a pipe carrying the
-# same wake lumped (scale_with_length = F), so all three share one table.
+# same wake lumped (scale_with_length = F), so all three can share one table.
 LATTICE = f"""{HEADER}
 p1: pipe, L = 1, sr_wake = {WAKE.to_bmad()}
 d1: drift, L = 0.5
@@ -59,7 +59,9 @@ def make_tao(tmp_path: pathlib.Path, contents: str) -> Tao:
     return Tao(lattice_file=str(lattice), noplot=True)
 
 
-def set_beam(tao: Tao, n_particle: int = 5000, sig_z: float = 10e-6) -> None:
+def set_beam(
+    tao: Tao, n_particle: int = 5000, sig_z: float = 10e-6, track: bool = True
+) -> None:
     # Tao seeds from the clock by default; a fixed seed keeps the tests repeatable.
     tao.cmd("set global random_seed = 1")
     BeamInit(
@@ -70,13 +72,15 @@ def set_beam(tao: Tao, n_particle: int = 5000, sig_z: float = 10e-6) -> None:
         sig_z=sig_z,
         sig_pz=1e-6,
     ).set(tao)
+    # The conversion uses only a bunch that Tao has tracked.
+    if track:
+        tao.track_beam()
 
 
 @pytest.fixture
 def wake_input(tmp_path: pathlib.Path) -> ImpactZInput:
     with make_tao(tmp_path, LATTICE) as tao:
         set_beam(tao)
-        # No beam has been tracked, so there are no initial particles.
         return ImpactZInput.from_tao(tao)
 
 
@@ -104,13 +108,17 @@ def test_wake_elements_bracket_each_wake(wake_input: ImpactZInput) -> None:
     assert not any(ele.name.startswith("D1_WAKE") for ele in lattice)
 
 
-def test_identical_wakes_share_a_table(wake_input: ImpactZInput) -> None:
+def test_identical_wakes_share_a_table(tmp_path: pathlib.Path) -> None:
+    with make_tao(tmp_path, LATTICE) as tao:
+        set_beam(tao)
+        # At one mesh width; the tracked bunch lengthens slightly along the pipes.
+        input = ImpactZInput.from_tao(tao, wakefield_dz=1.2e-6)
     switches = [
-        ele for ele in wake_input.lattice if isinstance(ele, RfcavityStructureWakefield)
+        ele for ele in input.lattice if isinstance(ele, RfcavityStructureWakefield)
     ]
     assert len(switches) == 6
     assert {ele.file_id for ele in switches} == {500.0}
-    assert list(wake_input.file_data) == ["500"]
+    assert list(input.file_data) == ["500"]
 
 
 def test_lumped_wake_is_spread_over_the_element(wake_input: ImpactZInput) -> None:
@@ -169,16 +177,17 @@ def test_wakes_keep_the_current_with_space_charge_off(
 
 
 def test_space_charge_on_undoes_space_charge_off(wake_input: ImpactZInput) -> None:
-    toggles = [ele for ele in wake_input.lattice if isinstance(ele, ToggleSpaceCharge)]
-    toggles[0].enable = True
-    n_elements = len(wake_input.lattice)
+    toggle = ToggleSpaceCharge(enable=True)
+    wake_input.lattice.insert(2, toggle)
 
     wake_input.space_charge_off()
-    assert not toggles[0].enable
+    assert not toggle.enable
     wake_input.space_charge_on(bunch_charge=2e-9)
-    assert toggles[0].enable
-    assert len(wake_input.lattice) == n_elements
+    assert toggle.enable
     assert wake_input.bunch_charge == pytest.approx(2e-9)
+    # The ToggleSpaceCharge that from_tao added, with Bmad's space charge off.
+    toggles = [ele for ele in wake_input.lattice if isinstance(ele, ToggleSpaceCharge)]
+    assert toggles == [toggle]
 
 
 def test_space_charge_off_keeps_the_current_for_csr() -> None:
@@ -248,7 +257,7 @@ lat: line = (p1)
 use, lat
 """
     with make_tao(tmp_path, contents) as tao:
-        set_beam(tao)
+        set_beam(tao, track=False)
         with pytest.raises(NotImplementedError, match=match):
             ImpactZInput.from_tao(tao)
 
@@ -282,6 +291,21 @@ use, lat
 """
 
 
+def test_long_range_wake_warns(tmp_path: pathlib.Path) -> None:
+    lattice = f"""{HEADER}
+p1: pipe, L = 1, sr_wake = {WAKE.to_bmad()},
+    lr_wake = {{mode = {{1.3e9, 100, 1e5, 0, 0, unpolarized}}}}
+lat: line = (p1)
+use, lat
+"""
+    with make_tao(tmp_path, lattice) as tao:
+        set_beam(tao, track=False)
+        with pytest.warns(UserWarning, match="long-range"):
+            input = ImpactZInput.from_tao(tao)
+    # The short-range wake is still converted.
+    assert list(input.file_data) == ["500"]
+
+
 def test_super_lord_wake_spans_its_slices(tmp_path: pathlib.Path) -> None:
     with make_tao(tmp_path, SPLIT_LATTICE) as tao:
         set_beam(tao)
@@ -294,6 +318,23 @@ def test_super_lord_wake_spans_its_slices(tmp_path: pathlib.Path) -> None:
     assert on < names.index("P1\\Q1") < off
     assert sum(name.startswith("P1#") for name in names[on:off]) == 2
     assert not any(name.startswith("P1#") for name in names[:on] + names[off:])
+
+
+def test_partly_converted_super_lord_gets_its_whole_wake(
+    tmp_path: pathlib.Path,
+) -> None:
+    with make_tao(tmp_path, SPLIT_LATTICE) as tao:
+        set_beam(tao, track=False)
+        ix_quad = int(tao.lat_list("P1\\Q1", "ele.ix_ele")[0])
+        # From the slice holding the pipe's center, where Bmad applies its wake.
+        input = ImpactZInput.from_tao(tao, track_start=str(ix_quad))
+
+    names = [ele.name for ele in input.lattice]
+    on, off = names.index("P1_WAKE_ON"), names.index("P1_WAKE_OFF")
+    applied = sum(ele.length for ele in input.lattice[on:off])
+    assert applied == pytest.approx(1.1)
+    # The 2 m of per-meter wake, spread over the converted 1.1 m.
+    assert input.lattice[on].scale * applied == pytest.approx(2.0)
 
 
 def test_point_wake_is_carried_by_a_short_drift(tmp_path: pathlib.Path) -> None:
@@ -324,7 +365,6 @@ def test_particle_energy_changes_match_bmad(
 ) -> None:
     with make_tao(tmp_path, lattice) as tao:
         set_beam(tao, n_particle=10_000, sig_z=sig_z)
-        tao.track_beam()
         P0 = tao.particles("BEGINNING")
         P1 = tao.particles("END")
         # The singular table is rebinned to the mesh width of the tracked bunch.
@@ -358,7 +398,9 @@ use, lat
 
 def test_bunch_length_follows_linear_compression(tmp_path: pathlib.Path) -> None:
     with make_tao(tmp_path, COMPRESSOR_LATTICE) as tao:
-        set_beam(tao, n_particle=2000, sig_z=0.2e-3)
+        set_beam(tao, n_particle=2000, sig_z=0.2e-3, track=False)
+        # With a bunch only at the start, the linear map carries it further.
+        tao.track_beam(track_end="BEGINNING")
         ix_end = int(tao.lat_list("B4", "ele.ix_ele")[0])
         linear = TaoBunchLength(tao, 0)(ix_end)
         initial = TaoBunchLength(tao, 0)(0)
@@ -381,10 +423,26 @@ def test_tabulated_wake_without_tao_bunch_warns(tmp_path: pathlib.Path) -> None:
     assert len(input.file_data["500"]) == 401
 
 
+def test_from_tao_does_not_track(tmp_path: pathlib.Path) -> None:
+    with make_tao(tmp_path, LATTICE) as tao:
+        set_beam(tao, track=False)
+        input = ImpactZInput.from_tao(tao)
+        assert tao.bunch_params(0)["n_particle_live"] == 0
+    assert input.initial_particles is None
+
+
+def test_use_tao_beam_false_ignores_the_tracked_bunch(tmp_path: pathlib.Path) -> None:
+    with make_tao(tmp_path, ZLONG_LATTICE) as tao:
+        set_beam(tao)
+        with pytest.warns(UserWarning, match="no Tao bunch"):
+            input = ImpactZInput.from_tao(tao, use_tao_beam=False)
+    assert input.initial_particles is None
+    assert len(input.file_data["500"]) == 401
+
+
 def test_short_table_warns_at_run_time(tmp_path: pathlib.Path) -> None:
     with make_tao(tmp_path, LATTICE) as tao:
         set_beam(tao, n_particle=1000)
-        tao.track_beam()
         # A table at a spacing this fine covers far less than the bunch.
         I = ImpactZ.from_tao(tao, wakefield_dz=1e-8)
 
@@ -395,7 +453,6 @@ def test_short_table_warns_at_run_time(tmp_path: pathlib.Path) -> None:
 def test_long_table_does_not_warn(tmp_path: pathlib.Path) -> None:
     with make_tao(tmp_path, LATTICE) as tao:
         set_beam(tao, n_particle=1000)
-        tao.track_beam()
         I = ImpactZ.from_tao(tao)
 
     with warnings.catch_warnings(record=True) as caught:
@@ -449,8 +506,8 @@ def test_wakefield_dz_per_element(tmp_path: pathlib.Path) -> None:
     tables = wake_tables(input)
     assert np.diff(tables["P1"][:2, 0]) == pytest.approx(2e-6)
 
-    # Without tracking, P3 gets the mesh width of the bunch generated at the
-    # start, whose length a drift keeps. IMPACT-Z pads it by a cell at each end.
+    # P3 gets the mesh width of the tracked bunch, whose length a drift keeps.
+    # IMPACT-Z pads it by a cell at each end.
     P = input.initial_particles
     assert P is not None
     bunch_length = np.ptp(P.t) * c_light * P["mean_beta"]
@@ -466,7 +523,6 @@ def test_bunch_charge_from_particle_file(tmp_path: pathlib.Path) -> None:
     # A bunch read from a particle file leaves beam_init bunch_charge at zero.
     with make_tao(tmp_path, LATTICE) as tao:
         set_beam(tao)
-        tao.track_beam()
         P = tao.particles("BEGINNING")
     P.write(tmp_path / "bunch.h5")
 
@@ -478,6 +534,7 @@ def test_bunch_charge_from_particle_file(tmp_path: pathlib.Path) -> None:
             ]
         )
         assert tao.beam_init(0)["bunch_charge"] == 0.0
+        tao.track_beam()
         input = ImpactZInput.from_tao(tao)
 
     assert input.bunch_charge == pytest.approx(P.charge)

@@ -30,51 +30,16 @@ def check_wakefield_dz_names(
             raise ValueError(f"wakefield_dz names unknown elements: {unknown}")
 
 
-def generate_tao_bunch(tao: Tao, ix_ele: int, which: str = "model") -> bool:
-    """
-    Make sure Tao holds a bunch at an element, without tracking past it.
-
-    If Tao has not tracked a bunch to `ix_ele`, one is generated from its
-    `beam_init` settings by tracking only to `ix_ele`, normally the element
-    where tracking starts. Tao's `track_end` and `track_type` are restored.
-
-    Returns
-    -------
-    bool
-        Whether Tao holds live particles at `ix_ele`.
-    """
-    from pytao import TaoCommandError
-
-    if tao.bunch_params(ix_ele, which=which)["n_particle_live"]:
-        return True
-    track_end = tao.beam(0)["track_end"]
-    track_type = tao.tao_global()["track_type"]
-    try:
-        tao.cmds(
-            [f"set beam_init track_end = {ix_ele}", "set global track_type = beam"]
-        )
-    except TaoCommandError:
-        return False
-    finally:
-        tao.cmds(
-            [
-                f"set global track_type = {track_type}",
-                f"set beam_init track_end = {track_end}",
-            ]
-        )
-    return bool(tao.bunch_params(ix_ele, which=which)["n_particle_live"])
-
-
 class TaoBunchLength:
     """
     Full longitudinal extent of the Tao bunch through a lattice.
 
     The IMPACT codes bin the bunch over its full extent, so a bin-averaged wake
     table has to be rebinned to a mesh width that follows from it. The extent
-    is taken from the bunch Tao has tracked, if any. Otherwise the bunch at
-    `ix_start` is transported to each element with the linear transfer matrix,
-    which is fast and follows linear compression. If Tao has no bunch at
-    `ix_start` yet, one is generated there with `generate_tao_bunch`.
+    is taken from the bunch Tao has tracked to each element. Beyond the end of
+    the tracking, the bunch at `ix_start` is transported with the linear
+    transfer matrix, which is fast and follows linear compression. Nothing is
+    tracked here: without a bunch at `ix_start`, the length is unknown.
 
     Parameters
     ----------
@@ -98,7 +63,7 @@ class TaoBunchLength:
 
     def _initial_coordinates(self) -> np.ndarray | None:
         tao, ix = self._tao, self._ix_start
-        if not generate_tao_bunch(tao, ix, which=self._which):
+        if not tao.bunch_params(ix, which=self._which)["n_particle_live"]:
             return None
         coords = [
             np.asarray(tao.bunch1(ix, coordinate, which=self._which))
@@ -110,7 +75,7 @@ class TaoBunchLength:
     def __call__(self, ix_ele: int) -> float | None:
         """
         Mean of the bunch's full extent at the entrance and exit of an element
-        (m), or None if Tao has no bunch to estimate it from.
+        (m), or None if Tao holds no bunch to estimate it from.
         """
         ix_ele = int(ix_ele)
         ix_entrance = max(ix_ele - 1, self._ix_start)

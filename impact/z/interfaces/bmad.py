@@ -37,7 +37,6 @@ from ...interfaces.bmad import ele_info, tao_unique_names
 from ...wakefields import (
     TaoBunchLength,
     check_wakefield_dz_names,
-    generate_tao_bunch,
     wakefield_dz_for,
 )
 from .. import Drift, ImpactZInput
@@ -69,6 +68,7 @@ from ..input import (
     ToggleSpaceCharge,
     Wiggler,
     WriteFull,
+    _SPACE_CHARGE_OFF_ADDED,
 )
 
 if TYPE_CHECKING:
@@ -1095,6 +1095,12 @@ class WakefieldInfo(NamedTuple):
             along with the element's `scale_with_length` setting. None if the
             element has no short-range longitudinal wake.
 
+        Warns
+        -----
+        UserWarning
+            If the element carries long-range wake modes, which are not
+            converted.
+
         Raises
         ------
         NotImplementedError
@@ -1108,6 +1114,16 @@ class WakefieldInfo(NamedTuple):
         wake = tao.ele(ele_id, which=which, defaults=False, wake=True).wake
         if wake is None:
             return None
+
+        # Tao's has_lr_mode is also set when there are no modes.
+        if wake.lr_mode:
+            # Bmad applies long-range modes within the bunch too, if
+            # lr_self_wake_on is set.
+            warnings.warn(
+                f"Element {ele_id!r} has Bmad long-range wake modes, which are not "
+                "converted; the IMPACT codes will not apply them",
+                stacklevel=2,
+            )
 
         # Also checked early, as an element may carry only a transverse wake.
         if wake.sr_trans.table:
@@ -1274,6 +1290,7 @@ def wakefield_switches(
     wakefield_nz: int | None = None,
     file_data: dict[str, np.ndarray] | None = None,
     next_file_id: int = 500,
+    applied_length: float | None = None,
 ) -> (
     tuple[
         RfcavityStructureWakefield,
@@ -1308,6 +1325,11 @@ def wakefield_switches(
         Existing tables, reused when identical.
     next_file_id : int, optional
         File ID for a new table.
+    applied_length : float or None, optional
+        Length (m) of the converted elements between the switches, if less
+        than `length`, as for a super lord partly outside the converted range.
+        Bmad applies a super lord's whole wake at its center, so the whole
+        kick is spread over this length. Defaults to `length`.
 
     Returns
     -------
@@ -1321,13 +1343,16 @@ def wakefield_switches(
         return None
 
     point_wake = length == 0.0
+    if applied_length is None or point_wake:
+        applied_length = length
     if wake_info.scale_with_length:
         if point_wake:
             return None
-        scale = 1.0
+        # The kick of `length` meters of wake.
+        scale = length / applied_length if applied_length != length else 1.0
     else:
         # A lumped Bmad wake gives the same total kick spread over the length.
-        scale = 1.0 / (POINT_WAKE_LENGTH if point_wake else length)
+        scale = 1.0 / (POINT_WAKE_LENGTH if point_wake else applied_length)
 
     dz = wakefield_dz() if callable(wakefield_dz) else wakefield_dz
     table = wake_info.to_impact_z_rfdata(
@@ -1366,6 +1391,7 @@ class SuperLordSpan(NamedTuple):
     last: int
     slices: list[int]
     complete: bool
+    converted_length: float
 
 
 def super_lord_spans(
@@ -1397,8 +1423,8 @@ def super_lord_spans(
     dict of int to SuperLordSpan
         For each lord whose center lies in the converted range, by index: the
         first and last converted tracking elements ending within it, its
-        slices, of the lord's key and nonzero length, and whether all of it is
-        in the converted range.
+        slices, of the lord's key and nonzero length, whether all of it is in
+        the converted range, and the length of the converted elements within it.
     """
     kwargs = dict(ix_uni=str(ix_uni), ix_branch=str(ix_branch), which=which)
     track = [int(ix) for ix in tao.lat_list("*", "ele.ix_ele", **kwargs)]
@@ -1446,6 +1472,7 @@ def super_lord_spans(
                 ix for ix in inside if track_key[ix] == key and track_length[ix] > 0
             ],
             complete=range_start - tol <= s_start and s_end <= range_end + tol,
+            converted_length=float(sum(track_length[ix] for ix in inside)),
         )
     return spans
 
@@ -1745,6 +1772,9 @@ class ConversionState:
     tao_global: dict[str, Any]
 
     tao_id_to_elems: dict[int, list[AnyInputElement]] = field(default_factory=dict)
+    # Whether to take the initial particles and bunch lengths from the bunch
+    # Tao has tracked.
+    use_tao_beam: bool = True
 
     @property
     def n_particle(self) -> int:
@@ -1767,10 +1797,16 @@ class ConversionState:
         check_wakefield_dz_names(wakefield_dz, set(self.idx_to_name.values()))
         if nz is None:
             nz = self.space_charge_mesh_size[2]
-        bunch_length = TaoBunchLength(tao, self.ix_beginning, which=self.which)
+        bunch_length = (
+            TaoBunchLength(tao, self.ix_beginning, which=self.which)
+            if self.use_tao_beam
+            else None
+        )
 
         def mesh_width(ele_id: int) -> float | None:
             # IMPACT-Z pads the bunch by a mesh cell at each end.
+            if bunch_length is None:
+                return None
             length = bunch_length(ele_id)
             if length is None:
                 return None
@@ -1825,6 +1861,7 @@ class ConversionState:
                 wakefield_nz=nz,
                 file_data=file_data,
                 next_file_id=rfdata_file_id,
+                applied_length=None if span.complete else span.converted_length,
             )
             if switches is None:
                 continue
@@ -1911,6 +1948,25 @@ class ConversionState:
                     "IMPACT-Z applies CSR after a bend only if the bend has it"
                 )
 
+        # Where Bmad's CSR ends before the next bend, IMPACT-Z cannot follow.
+        for k, dipole in enumerate(lengthy):
+            if not isinstance(dipole, Dipole) or dipole.input_switch <= 500:
+                continue
+            beyond = []
+            for ele in lengthy[k + 1 :]:
+                if isinstance(ele, Dipole):
+                    break
+                if not ele.metadata.get("bmad_csr", False):
+                    beyond.append(ele)
+            if beyond:
+                warnings.warn(
+                    f"IMPACT-Z applies the CSR of {dipole.name} up to the next bend, "
+                    f"also in {len(beyond)} elements ({sum(e.length for e in beyond):.3g} m, "
+                    f"{beyond[0].name} to {beyond[-1].name}) where Bmad's CSR is off; "
+                    "it has no switch to stop it there",
+                    stacklevel=2,
+                )
+
         # IMPACT-Z computes CSR once per step, and its transient CSR changes
         # along a bend and the drift after it. Step it as finely as Bmad does,
         # by csr_ds_step or else ds_track_step, rather than by Bmad's
@@ -1933,7 +1989,13 @@ class ConversionState:
         if self.global_csr_flag:
             lattice = toggle_space_charge(lattice)
         else:
-            lattice.insert(0, ToggleSpaceCharge(enable=False))
+            # Marked so that `ImpactZInput.space_charge_on` removes it.
+            lattice.insert(
+                0,
+                ToggleSpaceCharge(
+                    enable=False, metadata={_SPACE_CHARGE_OFF_ADDED: True}
+                ),
+            )
 
         self.tao_id_to_elems = tao_id_to_elems
         return lattice, file_data
@@ -2053,6 +2115,7 @@ class ConversionState:
         ix_branch: int = 0,
         which: Which = "model",
         integrator_type: IntegratorType = IntegratorType.linear_map,
+        use_tao_beam: bool = True,
     ) -> ConversionState:
         idx_to_name = get_index_to_name(
             tao,
@@ -2064,15 +2127,16 @@ class ConversionState:
 
         ix_beginning = list(idx_to_name)[0]
         ix_end = list(idx_to_name)[-1]
-        try:
-            # Without tracking, generate the bunch at the start from beam_init.
-            generate_tao_bunch(tao, ix_beginning, which=which)
-            initial_particles = export_particles(tao, ix_beginning)
-        except TaoCommandError as ex:
-            logger.warning(
-                f"Not using initial particles ({ex.errors[-1].message if ex.errors else ''})"
-            )
-            initial_particles = None
+        initial_particles = None
+        if use_tao_beam:
+            # Only a bunch that Tao has tracked; the conversion does not track.
+            try:
+                initial_particles = export_particles(tao, ix_beginning)
+            except TaoCommandError as ex:
+                logger.warning(
+                    "Not using initial particles; track the beam in Tao first to "
+                    f"use it ({ex.errors[-1].message if ex.errors else ''})"
+                )
 
         start_head = ele_head(tao, str(ix_beginning), which=which)
         start_twiss = cast(
@@ -2133,6 +2197,7 @@ class ConversionState:
                 tuple(space_charge_com["space_charge_mesh_size"]),
             ),
             csr_ds_step=float(space_charge_com["ds_track_step"]),
+            use_tao_beam=use_tao_beam,
         )
 
 

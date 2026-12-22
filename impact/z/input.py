@@ -2656,6 +2656,7 @@ class ImpactZInput(BaseModel):
         integrator_type: IntegratorType = IntegratorType.linear_map,
         wakefield_zmax: float | None = None,
         wakefield_dz: float | Mapping[str, float] | None = None,
+        use_tao_beam: bool = True,
     ) -> ImpactZInput:
         """
         Create an ImpactZInput object from a Tao instance's lattice.
@@ -2730,11 +2731,17 @@ class ImpactZInput(BaseModel):
             width IMPACT-Z bins the bunch at in that element: the bunch length
             there divided by `nz - 3`, as IMPACT-Z pads the bunch by a cell at
             each end. A bin-averaged table is only correct at that width.
-            Elements without a value get it from the Tao bunch: its tracked
-            length if Tao has tracked it there, otherwise the bunch at the
-            start, generated from `beam_init` if needed, transported with the
-            linear transfer matrix. See
-            `beamphysics.wakefields.BinnedWakefield.rebin`.
+            Elements without a value get it from the bunch Tao has tracked
+            (see `use_tao_beam`): its length there, or beyond the end of the
+            tracking, the bunch at the start transported with the linear
+            transfer matrix. See `beamphysics.wakefields.BinnedWakefield.rebin`.
+        use_tao_beam : bool, optional
+            Use the bunch Tao has tracked, if any: as the initial particles,
+            and for the bunch length that sets `wakefield_dz`. The conversion
+            never tracks; track the beam in Tao first. If False, or if Tao has
+            no bunch at `track_start`, IMPACT-Z generates its own particles,
+            and tabulated wakes keep their Bmad spacing unless `wakefield_dz`
+            is given. Defaults to True.
 
         Returns
         -------
@@ -2751,6 +2758,7 @@ class ImpactZInput(BaseModel):
             ix_branch=ix_branch,
             which=which,
             integrator_type=integrator_type,
+            use_tao_beam=use_tao_beam,
         )
 
         lattice, file_data = state.convert_lattice(
@@ -3229,7 +3237,8 @@ class ImpactZInput(BaseModel):
         Turn on the space-charge calculation.
 
         Sets the bunch charge, and restores any `ToggleSpaceCharge` settings
-        changed by `space_charge_off`.
+        changed by `space_charge_off`. The `ToggleSpaceCharge` that `from_tao`
+        puts at the start when Bmad's space charge is off is removed.
 
         Parameters
         ----------

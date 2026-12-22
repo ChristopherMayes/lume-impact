@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import contextlib
 import pathlib
+import warnings
 from collections.abc import Generator
 from textwrap import dedent
 
@@ -669,6 +670,27 @@ def test_split_csr_bend_converts_whole(tmp_path: pathlib.Path, ref_tilt: float) 
     assert dipole.input_switch == 501.0
     names = [ele.name for ele in input.lattice]
     assert names.index("B1") < names.index("WRITE_MID") < names.index("D1")
+
+
+def test_csr_past_bmad_csr_range_warns(tmp_path: pathlib.Path) -> None:
+    with tao_with_lattice(
+        tmp_path=tmp_path, contents=CSR_BEND_LATTICE.format(ref_tilt=0.0)
+    ) as tao:
+        tao.cmds(
+            [
+                "set bmad_com csr_and_space_charge_on = T",
+                "set ele b1 csr_method = 1_dim",
+                "set ele d1 csr_method = 1_dim",
+            ]
+        )
+        # IMPACT-Z continues the CSR of B1 through D2, where Bmad has none.
+        with pytest.warns(UserWarning, match="CSR of B1.*D2 to D2"):
+            ImpactZInput.from_tao(tao)
+
+        tao.cmd("set ele d2 csr_method = 1_dim")
+        with warnings.catch_warnings():
+            warnings.simplefilter("error", UserWarning)
+            ImpactZInput.from_tao(tao)
 
 
 def test_csr_steps_follow_bmad_csr_step(tmp_path: pathlib.Path) -> None:
