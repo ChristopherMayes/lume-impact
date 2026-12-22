@@ -15,7 +15,7 @@ from pytao import SubprocessTao as Tao
 from pytao.model import BeamInit
 
 from ...wakefields import TaoBunchLength
-from ...z.interfaces.bmad import POINT_WAKE_LENGTH
+from ...z.interfaces.bmad import POINT_WAKE_LENGTH, WAKE_TABLE_MARGIN
 from ...z import ImpactZ, ImpactZInput
 from ...z.input import Dipole, Drift, RfcavityStructureWakefield, ToggleSpaceCharge
 
@@ -136,10 +136,10 @@ def test_table_is_binned_at_the_mesh_width(wake_input: ImpactZInput) -> None:
     dz = s[1] - s[0]
     P = wake_input.initial_particles
     assert P is not None
-    # IMPACT-Z bins the bunch over nz - 3 cells, and reads up to nz of them.
+    # IMPACT-Z bins the bunch over nz - 3 cells, and reads up to nz - 1 of them.
     bunch_length = np.ptp(P.t) * c_light * P["mean_beta"]
     assert dz == pytest.approx(bunch_length / (wake_input.nz - 3), rel=5e-3)
-    assert s[-1] == pytest.approx(wake_input.nz * dz, rel=1e-9)
+    assert s[-1] == pytest.approx(WAKE_TABLE_MARGIN * wake_input.nz * dz, abs=dz)
     # The pseudo-mode wake is integrated into the bins.
     bins = BinnedWakefield.from_wakefield(WAKE, zmax=s[-1], n=len(s))
     # Tao reports the mode parameters to about nine significant digits.
@@ -155,7 +155,7 @@ def test_wakefield_zmax_only_extends_the_table(
         set_beam(tao)
         I = ImpactZInput.from_tao(tao, wakefield_zmax=zmax)
     s = I.file_data["500"][:, 0]
-    covered = I.nz * (s[1] - s[0])
+    covered = WAKE_TABLE_MARGIN * I.nz * (s[1] - s[0])
     assert s[-1] >= zmax
     assert s[-1] == pytest.approx(max(zmax, covered), rel=1e-2)
 
@@ -489,6 +489,21 @@ def test_short_table_warns_at_run_time(tmp_path: pathlib.Path) -> None:
 
     with pytest.warns(UserWarning, match="longer than a wakefield table"):
         I.run()
+
+
+def test_table_covers_a_bunch_longer_than_estimated(tmp_path: pathlib.Path) -> None:
+    with make_tao(tmp_path, LATTICE) as tao:
+        set_beam(tao, n_particle=1000)
+        P = tao.particles("BEGINNING")
+        nz = 64
+        # A mesh width for a bunch 5% shorter than the one IMPACT-Z will see.
+        dz = 0.95 * np.ptp(P.t) * c_light * P["mean_beta"] / (nz - 3)
+        I = ImpactZ.from_tao(tao, nz=nz, wakefield_dz=dz)
+
+    with warnings.catch_warnings(record=True) as caught:
+        warnings.simplefilter("always")
+        I.run()
+    assert not any("wakefield table" in str(w.message) for w in caught)
 
 
 def test_long_table_does_not_warn(tmp_path: pathlib.Path) -> None:
