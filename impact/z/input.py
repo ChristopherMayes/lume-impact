@@ -2722,19 +2722,25 @@ class ImpactZInput(BaseModel):
             Runge-Kutta depending on IMPACT-Z run requirements.
         wakefield_zmax : float or None, optional
             Smallest trailing distance to tabulate short-range wakefields over,
-            in meters. Each table covers at least the natural range of its wake
-            model; IMPACT-Z extrapolates beyond the last row, so set this when
-            the bunch is longer than that range.
+            in meters. Each table covers the bunch on IMPACT-Z's `nz` mesh
+            points, or without a bunch length, the natural range of its wake.
+            IMPACT-Z extrapolates beyond the last row, so set this when the
+            bunch is longer than that.
         wakefield_dz : float, dict of str to float, or None, optional
-            Spacing to rebin tabulated (`z_long`) wakes to, in meters, given
-            once or per element name. It should equal the longitudinal mesh
-            width IMPACT-Z bins the bunch at in that element: the bunch length
-            there divided by `nz - 3`, as IMPACT-Z pads the bunch by a cell at
-            each end. A bin-averaged table is only correct at that width.
-            Elements without a value get it from the bunch Tao has tracked
-            (see `use_tao_beam`): its length there, or beyond the end of the
-            tracking, the bunch at the start transported with the linear
-            transfer matrix. See `beamphysics.wakefields.BinnedWakefield.rebin`.
+            Bin width of the wake tables, in meters, given once or per element
+            name; for an element split by superposition, the name of the whole
+            element. It should equal the longitudinal mesh width IMPACT-Z bins
+            the bunch at in that element: the bunch length there divided by
+            `nz - 3`, as IMPACT-Z pads the bunch by a cell at each end.
+            Pseudo-mode wakes are integrated into bins of this width, and
+            tabulated (`z_long`) wakes are rebinned to it, as a bin-averaged
+            table is only correct at its own width. Elements without a value
+            get it from the bunch Tao has tracked (see `use_tao_beam`): its
+            length there, or beyond the end of the tracking, the bunch at the
+            start transported with the linear transfer matrix. Without either,
+            a pseudo-mode wake is sampled over its natural range, and a
+            tabulated wake keeps its Bmad spacing, with a warning. See
+            `beamphysics.wakefields.BinnedWakefield.rebin`.
         use_tao_beam : bool, optional
             Use the bunch Tao has tracked, if any: as the initial particles,
             and for the bunch length that sets `wakefield_dz`. The conversion
