@@ -1207,7 +1207,8 @@ class WakefieldInfo(NamedTuple):
         of it, so the table holds bin averages of the wake at that width, `dz`. A
         pseudo-mode wake is integrated into those bins, and a tabulated wake is
         rebinned to them, both preserving the integral of the wake. The table
-        covers the `nz` mesh points over which IMPACT-Z bins the bunch, and at
+        covers the `nz` mesh points over which IMPACT-Z bins the bunch, with a
+        margin of `WAKE_TABLE_MARGIN` for a bunch longer than estimated, and at
         least `zmax`.
 
         Parameters
@@ -1250,8 +1251,9 @@ class WakefieldInfo(NamedTuple):
             return create_impact_z_wakefield_rfdata(wakefield, zmax=table_zmax)
 
         logger.info(f"Element {name} wake table binned at dz = {dz:.6e} m")
-        # IMPACT-Z reads the table up to nz mesh widths behind the head.
-        covered = wakefield.default_zmax if nz is None else nz * dz
+        # IMPACT-Z reads the table over its whole mesh, nz - 1 of its own mesh
+        # widths, so a bunch a little longer than estimated would reach past it.
+        covered = wakefield.default_zmax if nz is None else WAKE_TABLE_MARGIN * nz * dz
         if zmax is not None:
             covered = max(covered, zmax)
         if not isinstance(wakefield, BinnedWakefield):
@@ -1277,6 +1279,11 @@ class WakefieldInfo(NamedTuple):
 # A wake at a point, such as a lumped wake on a marker, is carried by a drift
 # this long, since IMPACT-Z applies a wake per meter along an element.
 POINT_WAKE_LENGTH = 1e-6
+
+# Wake tables cover this much more than the IMPACT-Z mesh of the estimated bunch.
+# The estimate is good to about a percent, and the IMPACT-Z bunch can differ a
+# little from the Tao bunch it is taken from; IMPACT-Z extrapolates beyond the table.
+WAKE_TABLE_MARGIN = 1.25
 
 
 def wakefield_switches(
