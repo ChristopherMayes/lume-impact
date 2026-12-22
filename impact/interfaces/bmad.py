@@ -506,7 +506,8 @@ def tao_create_impact_wakefield_eles(
         width. Elements without a value get it from the bunch Tao has tracked:
         its length there, or beyond the end of the tracking, the bunch at the
         start transported with the linear transfer matrix. Nothing is tracked
-        here. Without a bunch, a table keeps its Bmad spacing, with a warning. See `beamphysics.wakefields.BinnedWakefield.rebin`.
+        here. Without a bunch, a table keeps its Bmad spacing, with a warning.
+        See `beamphysics.wakefields.BinnedWakefield.rebin`.
     nz : int, optional
         Number of IMPACT-T longitudinal mesh points, header["Nz"], used to find
         the mesh width from the bunch length. By default 32.
@@ -569,8 +570,8 @@ def tao_create_impact_wakefield_eles(
                     warnings.warn(
                         f"Element {name} has a tabulated wake, but there is no Tao "
                         "bunch to find the Impact-T mesh width from, so the table "
-                        "keeps its Bmad spacing. Set beam_init in Tao, or pass "
-                        "wakefield_dz."
+                        "keeps its Bmad spacing. Track the beam in Tao first, or "
+                        "pass wakefield_dz."
                     )
                 else:
                     # Impact-T bins the bunch over its full length on nz points.
