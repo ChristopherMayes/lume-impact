@@ -523,7 +523,7 @@ def tao_create_impact_wakefield_eles(
     ------
     NotImplementedError
         If an element carries a wake that IMPACT-T cannot represent, as described
-        in `wakefield_from_tao`, or a lumped wake on a zero-length element.
+        in `WakefieldInfo.from_tao`, or a lumped wake on a zero-length element.
     ValueError
         If `dz` names an unknown element.
 
@@ -541,7 +541,7 @@ def tao_create_impact_wakefield_eles(
     from ..wakefields import TaoBunchLength, check_wakefield_dz_names, wakefield_dz_for
 
     # impact.z imports impact.impact, which imports this module.
-    from ..z.interfaces.bmad import wakefield_from_tao
+    from ..z.interfaces.bmad import WakefieldInfo
 
     unique_name = tao_unique_names(tao)
     check_wakefield_dz_names(dz, set(unique_name.values()))
@@ -555,7 +555,7 @@ def tao_create_impact_wakefield_eles(
     for ix_ele in ixs:
         if not ElementHead.model_validate(tao.ele_head(ix_ele, which=which)).has_wake:
             continue
-        info = wakefield_from_tao(tao, ix_ele, which=which)
+        info = WakefieldInfo.from_tao(tao, ix_ele, which=which)
         if info is None:
             continue
 
