@@ -62,13 +62,19 @@ class TaoBunchLength:
         return float(params["rel_max_5"] - params["rel_min_5"])
 
     def _initial_coordinates(self) -> np.ndarray | None:
+        from pytao import TaoCommandError
+
         tao, ix = self._tao, self._ix_start
         if not tao.bunch_params(ix, which=self._which)["n_particle_live"]:
             return None
-        coords = [
-            np.asarray(tao.bunch1(ix, coordinate, which=self._which))
-            for coordinate in ("x", "px", "y", "py", "z", "pz", "state")
-        ]
+        try:
+            coords = [
+                np.asarray(tao.bunch1(ix, coordinate, which=self._which))
+                for coordinate in ("x", "px", "y", "py", "z", "pz", "state")
+            ]
+        except TaoCommandError:
+            # Tao tracked through the element but did not save the bunch there.
+            return None
         alive = coords[-1] == 1
         return np.column_stack(coords[:-1])[alive]
 

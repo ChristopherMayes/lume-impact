@@ -926,15 +926,15 @@ class ImpactZ(CommandWrapper):
             OpenPMD-beamphysics standard.
         wakefield_zmax : float or None, optional
             Smallest trailing distance to tabulate short-range wakefields over,
-            in meters. Each table covers at least the natural range of its wake
-            model; IMPACT-Z extrapolates beyond the last row, so set this when
-            the bunch is longer than that range.
-        wakefield_dz : float, dict of str to float, or None, optional
-            Spacing to rebin tabulated (`z_long`) wakes to, in meters, given
-            once or per element name: the longitudinal mesh width IMPACT-Z
-            bins the bunch at in that element, the bunch length there divided
-            by `nz - 3`. Elements without a value get it from the Tao bunch.
+            in meters. Each table covers the bunch on IMPACT-Z's `nz` mesh
+            points, or without a bunch length, the natural range of its wake.
             See `ImpactZInput.from_tao`.
+        wakefield_dz : float, dict of str to float, or None, optional
+            Bin width of the wake tables, in meters, given once or per element
+            name: the longitudinal mesh width IMPACT-Z bins the bunch at in
+            that element, the bunch length there divided by `nz - 3`. Elements
+            without a value get it from the Tao bunch. See
+            `ImpactZInput.from_tao`.
         use_tao_beam : bool, optional
             Use the bunch Tao has tracked, if any, as the initial particles and
             for the wake table spacing. The conversion never tracks. See

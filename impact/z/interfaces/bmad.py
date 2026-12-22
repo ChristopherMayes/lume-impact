@@ -1235,7 +1235,7 @@ class WakefieldInfo(NamedTuple):
                 warnings.warn(
                     f"Element {name!r} has a tabulated wake, but there is no Tao "
                     "bunch to find the IMPACT-Z mesh width from, so the table "
-                    "keeps its Bmad spacing. Set beam_init in Tao, or pass "
+                    "keeps its Bmad spacing. Track the beam in Tao first, or pass "
                     "wakefield_dz.",
                     stacklevel=3,
                 )
@@ -1345,6 +1345,13 @@ def wakefield_switches(
     point_wake = length == 0.0
     if applied_length is None or point_wake:
         applied_length = length
+    if applied_length == 0.0 and not point_wake:
+        warnings.warn(
+            f"Element {name!r}: the converted range holds only zero-length parts of "
+            "it, which cannot carry its wake, so the wake is not applied",
+            stacklevel=2,
+        )
+        return None
     if wake_info.scale_with_length:
         if point_wake:
             return None
@@ -1529,14 +1536,14 @@ def element_from_tao(
         this dictionary.
     wakefield_zmax : float or None, optional
         Smallest trailing distance to tabulate a short-range wakefield over, in
-        meters. The table always covers at least the natural range of the wake
-        model, so this only extends it.
+        meters, extending the table. See `WakefieldInfo.to_impact_z_rfdata`.
     wakefield_dz : float, callable, or None, optional
-        Spacing to rebin a tabulated (`z_long`) wake to, in meters: the
-        longitudinal mesh width IMPACT-Z uses at this element, the bunch length
-        there divided by `nz - 3`. A callable is called only for a tabulated
-        wake, and may return None. If None, a tabulated wake keeps its Bmad
-        spacing, with a warning. See `WakefieldInfo.to_impact_z_rfdata`.
+        Bin width of the wake table, in meters: the longitudinal mesh width
+        IMPACT-Z uses at this element, the bunch length there divided by
+        `nz - 3`. A callable is called only if the element has a wake, and may
+        return None. If None, a pseudo-mode wake is sampled over its natural
+        range, and a tabulated wake keeps its Bmad spacing, with a warning. See
+        `WakefieldInfo.to_impact_z_rfdata`.
     wakefield_nz : int or None, optional
         Number of IMPACT-Z longitudinal mesh points, so that a wake table
         covers the bunch. See `WakefieldInfo.to_impact_z_rfdata`.
@@ -1794,7 +1801,6 @@ class ConversionState:
         wakefield_dz: float | Mapping[str, float] | None = None,
         nz: int | None = None,
     ) -> tuple[list[AnyInputElement], dict[str, np.ndarray]]:
-        check_wakefield_dz_names(wakefield_dz, set(self.idx_to_name.values()))
         if nz is None:
             nz = self.space_charge_mesh_size[2]
         bunch_length = (
@@ -1832,14 +1838,56 @@ class ConversionState:
             ix_branch=self.ix_branch,
             which=self.which,
         )
+        # Wakes on super lords are converted under the lord's name.
+        check_wakefield_dz_names(
+            wakefield_dz,
+            set(self.idx_to_name.values())
+            | {span.name for span in lord_spans.values()},
+        )
+
+        def passive_point(ix: int) -> bool:
+            """Whether moving the element to the exit of a bend changes nothing."""
+            attribs = tao.ele_gen_attribs(ix, which=self.which)
+            if float(attribs.get("L", 0.0)) != 0.0:
+                return False
+            key = str(ele_head(tao, ix, which=self.which)["key"]).lower()
+            if key in {"marker", "monitor", "instrument"}:
+                return True
+            if key in {"hkicker", "vkicker", "kicker"}:
+                return all(
+                    float(attribs.get(k, 0.0)) == 0.0
+                    for k in ("KICK", "HKICK", "VKICK")
+                )
+            return False
+
         # A bend split by superposition is converted whole, from its lord: IMPACT-Z
-        # starts the CSR entrance transient at the start of each dipole element.
-        # Zero-length elements within it move to its exit.
-        bend_lords = {
-            span.slices[0]: (ix_lord, span)
-            for ix_lord, span in lord_spans.items()
-            if span.key.lower() in {"sbend", "rbend"} and span.complete and span.slices
-        }
+        # starts the CSR entrance transient, and applies an edge fringe, at both
+        # ends of each dipole element. Zero-length elements within the bend move
+        # to its exit, so a bend is merged only if that changes nothing.
+        bend_lords: dict[int, tuple[int, SuperLordSpan]] = {}
+        for ix_lord, span in lord_spans.items():
+            if not (
+                span.key.lower() in {"sbend", "rbend"} and span.complete and span.slices
+            ):
+                continue
+            active = [
+                ix
+                for ix in self.idx_to_name
+                if span.slices[0] < ix < span.slices[-1]
+                and ix not in span.slices
+                and not passive_point(ix)
+            ]
+            if active:
+                warnings.warn(
+                    f"Bend {span.name} is split by "
+                    f"{', '.join(self.idx_to_name[ix] for ix in active)}, which would "
+                    "move if the bend were converted whole, so it is converted piece "
+                    "by piece. IMPACT-Z then applies an edge fringe and restarts the "
+                    "CSR entrance transient at each piece.",
+                    stacklevel=2,
+                )
+                continue
+            bend_lords[span.slices[0]] = (ix_lord, span)
         merged_slices = {ix for _, span in bend_lords.values() for ix in span.slices}
 
         # Other wakes on super lords, switched on and off around their slices.

@@ -337,6 +337,27 @@ def test_partly_converted_super_lord_gets_its_whole_wake(
     assert input.lattice[on].scale * applied == pytest.approx(2.0)
 
 
+def test_wakefield_dz_names_a_super_lord(tmp_path: pathlib.Path) -> None:
+    with make_tao(tmp_path, SPLIT_LATTICE) as tao:
+        set_beam(tao)
+        input = ImpactZInput.from_tao(tao, wakefield_dz={"P1": 2e-6})
+    s = input.file_data["500"][:, 0]
+    assert s[1] - s[0] == pytest.approx(2e-6)
+
+
+def test_super_lord_with_no_length_converted_is_skipped(tmp_path: pathlib.Path) -> None:
+    lattice = f"""{HEADER}
+p1: pipe, L = 2, sr_wake = {WAKE.to_bmad()}
+mid: marker, superimpose, ref = p1
+lat: line = (p1)
+use, lat
+"""
+    with make_tao(tmp_path, lattice) as tao:
+        with pytest.warns(UserWarning, match="only zero-length parts"):
+            input = ImpactZInput.from_tao(tao, track_start="MID", track_end="MID")
+    assert not any(isinstance(e, RfcavityStructureWakefield) for e in input.lattice)
+
+
 def test_point_wake_is_carried_by_a_short_drift(tmp_path: pathlib.Path) -> None:
     with make_tao(tmp_path, POINT_LATTICE) as tao:
         set_beam(tao)
@@ -438,6 +459,26 @@ def test_use_tao_beam_false_ignores_the_tracked_bunch(tmp_path: pathlib.Path) ->
             input = ImpactZInput.from_tao(tao, use_tao_beam=False)
     assert input.initial_particles is None
     assert len(input.file_data["500"]) == 401
+
+
+def test_start_bunch_tracked_but_not_saved(tmp_path: pathlib.Path) -> None:
+    lattice = f"""{HEADER}
+d0: drift, L = 0.5
+m1: marker
+d1: drift, L = 0.5
+m2: marker
+p1: pipe, L = 1, sr_wake = {WAKE.to_bmad()}
+lat: line = (d0, m1, d1, m2, p1)
+use, lat
+"""
+    with make_tao(tmp_path, lattice) as tao:
+        set_beam(tao, n_particle=500, track=False)
+        # Tao tracks through M1, but saves the bunch only at the ends.
+        tao.track_beam(track_end="M2")
+        assert tao.bunch_params("M1")["n_particle_live"] > 0
+        input = ImpactZInput.from_tao(tao, track_start="M1")
+    assert input.initial_particles is None
+    assert list(input.file_data) == ["500"]
 
 
 def test_short_table_warns_at_run_time(tmp_path: pathlib.Path) -> None:
