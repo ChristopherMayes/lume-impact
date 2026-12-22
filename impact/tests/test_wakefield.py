@@ -264,17 +264,18 @@ def test_zlong_table_keeps_its_rows(tmp_path):
 
 def test_zlong_table_is_rebinned(tmp_path):
     with tao_for(tmp_path, zlong_lattice(ZLONG, lumped=True)) as tao:
+        # The conversion uses the bunch Tao has tracked; a drift keeps its length.
+        tao.track_beam()
         tables = wake_tables(Impact.from_tao(tao, wakefield_dz={"P1": 2e-6}))
         with pytest.raises(ValueError, match="P9"):
             Impact.from_tao(tao, wakefield_dz={"P9": 2e-6})
-        # The conversion generated a bunch at the start, which a drift keeps.
         P = tao.particles("BEGINNING")
 
     data, length = tables["P1"]
     expected = BinnedWakefield(2e-4 / 400, ZLONG.W_data[::-1]).rebin(2e-6)
     assert length == pytest.approx(expected.default_zmax, rel=1e-9)
     np.testing.assert_allclose(data[:, 0], expected.W_data[::-1], rtol=1e-6)
-    # P3 gets the mesh width of that bunch, its length over the default Nz - 1.
+    # P3 gets the mesh width of the bunch, its length over the default Nz - 1.
     data, length = tables["P3"]
     bunch_length = np.ptp(P.t) * c_light * P["mean_beta"]
     assert length / (len(data) - 1) == pytest.approx(bunch_length / 31, rel=1e-3)

@@ -503,11 +503,10 @@ def tao_create_impact_wakefield_eles(
         Spacing to rebin tabulated (`z_long`) wakes to [m], given once or per
         element name: the IMPACT-T mesh width at that element, the bunch length
         there divided by `nz - 1`. A bin-averaged table is only correct at that
-        width. Elements without a value get it from the Tao bunch: its tracked
-        length if Tao has tracked it there, otherwise the bunch at the start,
-        generated from `beam_init` if needed, transported with the linear
-        transfer matrix. Without either, a table keeps its Bmad spacing, with a
-        warning. See `beamphysics.wakefields.BinnedWakefield.rebin`.
+        width. Elements without a value get it from the bunch Tao has tracked:
+        its length there, or beyond the end of the tracking, the bunch at the
+        start transported with the linear transfer matrix. Nothing is tracked
+        here. Without a bunch, a table keeps its Bmad spacing, with a warning. See `beamphysics.wakefields.BinnedWakefield.rebin`.
     nz : int, optional
         Number of IMPACT-T longitudinal mesh points, header["Nz"], used to find
         the mesh width from the bunch length. By default 32.
