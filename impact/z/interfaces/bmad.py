@@ -1094,6 +1094,12 @@ class WakefieldInfo(NamedTuple):
             along with the element's `scale_with_length` setting. None if the
             element has no short-range longitudinal wake.
 
+        Warns
+        -----
+        UserWarning
+            If the element carries long-range wake modes, which are not
+            converted.
+
         Raises
         ------
         NotImplementedError
@@ -1107,6 +1113,16 @@ class WakefieldInfo(NamedTuple):
         wake = tao.ele(ele_id, which=which, defaults=False, wake=True).wake
         if wake is None:
             return None
+
+        # Tao's has_lr_mode is also set when there are no modes.
+        if wake.lr_mode:
+            # Bmad applies long-range modes within the bunch too, if
+            # lr_self_wake_on is set.
+            warnings.warn(
+                f"Element {ele_id!r} has Bmad long-range wake modes, which are not "
+                "converted; the IMPACT codes will not apply them",
+                stacklevel=2,
+            )
 
         # Also checked early, as an element may carry only a transverse wake.
         if wake.sr_trans.table:
@@ -1917,6 +1933,25 @@ class ConversionState:
                 raise NotImplementedError(
                     f"{following.name} has CSR after {dipole.name}, which has none; "
                     "IMPACT-Z applies CSR after a bend only if the bend has it"
+                )
+
+        # Where Bmad's CSR ends before the next bend, IMPACT-Z cannot follow.
+        for k, dipole in enumerate(lengthy):
+            if not isinstance(dipole, Dipole) or dipole.input_switch <= 500:
+                continue
+            beyond = []
+            for ele in lengthy[k + 1 :]:
+                if isinstance(ele, Dipole):
+                    break
+                if not ele.metadata.get("bmad_csr", False):
+                    beyond.append(ele)
+            if beyond:
+                warnings.warn(
+                    f"IMPACT-Z applies the CSR of {dipole.name} up to the next bend, "
+                    f"also in {len(beyond)} elements ({sum(e.length for e in beyond):.3g} m, "
+                    f"{beyond[0].name} to {beyond[-1].name}) where Bmad's CSR is off; "
+                    "it has no switch to stop it there",
+                    stacklevel=2,
                 )
 
         # IMPACT-Z computes CSR once per step, and its transient CSR changes

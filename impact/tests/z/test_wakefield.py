@@ -290,6 +290,21 @@ use, lat
 """
 
 
+def test_long_range_wake_warns(tmp_path: pathlib.Path) -> None:
+    lattice = f"""{HEADER}
+p1: pipe, L = 1, sr_wake = {WAKE.to_bmad()},
+    lr_wake = {{mode = {{1.3e9, 100, 1e5, 0, 0, unpolarized}}}}
+lat: line = (p1)
+use, lat
+"""
+    with make_tao(tmp_path, lattice) as tao:
+        set_beam(tao, track=False)
+        with pytest.warns(UserWarning, match="long-range"):
+            input = ImpactZInput.from_tao(tao)
+    # The short-range wake is still converted.
+    assert list(input.file_data) == ["500"]
+
+
 def test_super_lord_wake_spans_its_slices(tmp_path: pathlib.Path) -> None:
     with make_tao(tmp_path, SPLIT_LATTICE) as tao:
         set_beam(tao)
