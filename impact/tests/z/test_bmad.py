@@ -672,6 +672,29 @@ def test_split_csr_bend_converts_whole(tmp_path: pathlib.Path, ref_tilt: float) 
     assert names.index("B1") < names.index("WRITE_MID") < names.index("D1")
 
 
+@pytest.mark.parametrize("kick", [0.0, 1e-3])
+def test_bend_split_by_a_kick_is_not_merged(
+    tmp_path: pathlib.Path, kick: float
+) -> None:
+    contents = CSR_BEND_LATTICE.format(ref_tilt=0.0).replace(
+        "mid: marker, superimpose, ref = b1",
+        f"k1: vkicker, kick = {kick}, superimpose, ref = b1",
+    )
+    with tao_with_lattice(tmp_path=tmp_path, contents=contents) as tao:
+        if not kick:
+            # A kicker without a kick can move to the exit of the bend.
+            input = ImpactZInput.from_tao(tao)
+            dipoles = [e for e in input.lattice if isinstance(e, IZ.Dipole)]
+            assert [e.name for e in dipoles] == ["B1"]
+            return
+        with pytest.warns(UserWarning, match="B1 is split by K1"):
+            input = ImpactZInput.from_tao(tao)
+
+    # The kick stays between the two halves of the bend.
+    names = [ele.name for ele in input.lattice]
+    assert names.index("B1#1") < names.index("K1_0_vkick") < names.index("B1#2")
+
+
 def test_csr_past_bmad_csr_range_warns(tmp_path: pathlib.Path) -> None:
     with tao_with_lattice(
         tmp_path=tmp_path, contents=CSR_BEND_LATTICE.format(ref_tilt=0.0)
